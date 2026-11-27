@@ -18,6 +18,7 @@ export type MasterRecord = {
   instruction: string;
   answer: string;
   transcript: string;
+  speaker: "trainer" | "visually_impaired" | null;
   split: MasterSplit | "excluded";
   scene_description: string;
   notes: string;

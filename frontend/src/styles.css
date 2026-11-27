@@ -447,6 +447,15 @@ textarea {
   overflow: auto;
 }
 
+.candidate-review { padding: 12px 14px; border-bottom: 1px solid #d8e0e4; background: #f4f8f7; }
+.candidate-heading, .candidate-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.candidate-heading { justify-content: space-between; color: #294a46; font-size: 13px; }
+.candidate-list { max-height: 260px; overflow: auto; margin: 10px 0; }
+.candidate-row { display: grid; gap: 4px; padding: 8px 0; border-bottom: 1px solid #d8e5e2; font-size: 13px; }
+.candidate-row label { display: flex; align-items: start; gap: 7px; }
+.candidate-time { width: fit-content; border: 0; padding: 0; background: none; color: #286783; cursor: pointer; font: inherit; }
+.candidate-overlap { color: #88532c; overflow-wrap: anywhere; }
+
 .subtitle-row {
   width: 100%;
   display: grid;
@@ -484,6 +493,25 @@ textarea {
 
 .subtitle-row.excluded .subtitle-editor {
   color: #7a7f84;
+}
+
+.speaker-field {
+  display: grid;
+  gap: 5px;
+  color: #40515c;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.speaker-field select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #c9d4da;
+  border-radius: 6px;
+  padding: 6px;
+  background: #fff;
+  color: #24333b;
+  font-size: 13px;
 }
 
 .exclude-control {

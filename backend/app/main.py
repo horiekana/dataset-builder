@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -110,6 +110,7 @@ class SubtitleItem(BaseModel):
     end_time: float
     text: str
     representative_time: float | None = None
+    speaker: Literal["trainer", "visually_impaired"] | None = "trainer"
     exclude_from_training: bool = False
     exclude_reason: str = ""
 
@@ -174,6 +175,7 @@ class MasterSubtitleInput(BaseModel):
     end_time: float
     text: str
     representative_time: float | None = None
+    speaker: Literal["trainer", "visually_impaired"] | None = "trainer"
     exclude_from_training: bool = False
     exclude_reason: str = ""
 
@@ -497,6 +499,8 @@ def load_representative_frames(srt_path: Path, subtitles: list[SubtitleItem]) ->
         # 学習除外フラグ（代表フレームの有無とは独立）
         subtitle.exclude_from_training = bool(entry.get("exclude_from_training", False))
         subtitle.exclude_reason = str(entry.get("exclude_reason") or "")
+        if "speaker" in entry and entry["speaker"] in ("trainer", "visually_impaired", None):
+            subtitle.speaker = entry["speaker"]
 
         try:
             frame_time = float(entry["representative_time"])
@@ -511,13 +515,12 @@ def load_representative_frames(srt_path: Path, subtitles: list[SubtitleItem]) ->
 def write_representative_frames(srt_path: Path, subtitles: list[SubtitleItem]) -> Path:
     entries = []
     for index, subtitle in enumerate(subtitles, start=1):
-        if subtitle.representative_time is None and not subtitle.exclude_from_training:
-            continue
         entry = {
             "index": index,
             "start_time": round(subtitle.start_time, 3),
             "end_time": round(subtitle.end_time, 3),
             "text": subtitle.text,
+            "speaker": subtitle.speaker,
             "representative_time": (
                 round(subtitle.representative_time, 3) if subtitle.representative_time is not None else None
             ),
@@ -1368,6 +1371,15 @@ def save_srt(request: SrtSaveRequest) -> SrtSaveResponse:
     )
 
 
+@app.post("/api/srt/save-copy", response_model=SrtSaveResponse)
+def save_srt_copy(request: SrtSaveRequest) -> SrtSaveResponse:
+    original = resolve_annotation_path(request.path)
+    if not original.is_file():
+        raise HTTPException(status_code=404, detail="元の字幕ファイルが見つかりません。")
+    destination = unique_path(ANNOTATION_DIR, f"{original.stem}_統合.srt")
+    return save_srt(request.model_copy(update={"path": relative_to_root(destination)}))
+
+
 @app.post("/api/transcribe", response_model=SrtUploadResponse)
 def transcribe_video(request: TranscribeRequest) -> SrtUploadResponse:
     ensure_dataset_dirs()
@@ -1488,6 +1500,7 @@ def export_utterances(request: MasterExportRequest) -> MasterExportResponse:
                 "answer": transcript,
                 "split": "",
                 "transcript": transcript,
+                "speaker": subtitle.speaker,
                 "scene_description": "",
                 "notes": "",
                 "annotation_status": "draft",

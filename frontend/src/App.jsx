@@ -82,6 +82,7 @@ function createSubtitle(startTime = 0, endTime = startTime + 2) {
     end_time_input: formatSeconds(endTime),
     text: "",
     representative_time: null,
+    speaker: "trainer",
     exclude_from_training: false,
     exclude_reason: "",
   };
@@ -170,6 +171,8 @@ export default function App() {
   const lastPersistedProgressRef = useRef({ projectId: null, index: null });
   const [video, setVideo] = useState(null);
   const [srt, setSrt] = useState(null);
+  const [transcriptionCandidates, setTranscriptionCandidates] = useState(null);
+  const [selectedCandidates, setSelectedCandidates] = useState([]);
   const [activeSubtitleIndex, setActiveSubtitleIndex] = useState(null);
   const [selectedSubtitleIndices, setSelectedSubtitleIndices] = useState([]);
   const [currentVideoTime, setCurrentVideoTime] = useState(0);
@@ -222,6 +225,7 @@ export default function App() {
         start_time_input: formatSeconds(subtitle.start_time),
         end_time_input: formatSeconds(subtitle.end_time),
         representative_time: subtitle.representative_time ?? null,
+        speaker: subtitle.speaker ?? null,
         exclude_from_training: subtitle.exclude_from_training ?? false,
         exclude_reason: normalizeExcludeReason(subtitle.exclude_reason),
       })),
@@ -278,6 +282,8 @@ export default function App() {
       setDatasetDirInput(result.dataset_dir);
       setVideo(null);
       setSrt(null);
+      setTranscriptionCandidates(null);
+      setSelectedCandidates([]);
       setActiveSubtitleIndex(null);
       setSelectedSubtitleIndices([]);
       setSavedProjects([]);
@@ -328,6 +334,8 @@ export default function App() {
       const result = await getJson(`/api/projects/${encodeURIComponent(selectedProjectId)}`);
       setVideo(result.video);
       setSrt(normalizeLoadedSubtitles(result.srt));
+      setTranscriptionCandidates(null);
+      setSelectedCandidates([]);
       setSelectedSubtitleIndices([]);
       const resumeIndex = result.last_worked_subtitle_index;
       const canResume = Number.isInteger(resumeIndex) && resumeIndex >= 1 && resumeIndex <= result.srt.subtitles.length;
@@ -372,6 +380,8 @@ export default function App() {
     try {
       const result = await uploadFile("/api/videos", file);
       setVideo(result);
+      setTranscriptionCandidates(null);
+      setSelectedCandidates([]);
       setCurrentVideoTime(0);
       stopAtTimeRef.current = null;
       setActiveSubtitleIndex(null);
@@ -395,6 +405,8 @@ export default function App() {
     try {
       const result = await uploadFile("/api/srt", file);
       setSrt(normalizeLoadedSubtitles(result));
+      setTranscriptionCandidates(null);
+      setSelectedCandidates([]);
       setActiveSubtitleIndex(null);
       setSelectedSubtitleIndices([]);
       setCurrentProjectId(null);
@@ -422,6 +434,12 @@ export default function App() {
         model_size: transcriptionModelSize,
         language: "ja",
       });
+      if (srt) {
+        setTranscriptionCandidates(normalizeLoadedSubtitles(result));
+        setSelectedCandidates([]);
+        setStatusMessage(`${result.subtitles.length} 件の文字起こし候補を作成しました。追加する発話を選択してください。`);
+        return;
+      }
       setSrt(normalizeLoadedSubtitles(result));
       setActiveSubtitleIndex(null);
       setSelectedSubtitleIndices([]);
@@ -432,6 +450,49 @@ export default function App() {
       setError(transcribeError.message);
     } finally {
       setIsTranscribing(false);
+    }
+  }
+
+  async function integrateCandidates() {
+    if (!video || !srt || !transcriptionCandidates || !selectedCandidates.length) return;
+    if (validateSubtitleTimes() !== -1) {
+      setError("字幕の開始・終了時刻を確認してください。");
+      return;
+    }
+    const added = selectedCandidates.map((index) => transcriptionCandidates.subtitles[index]);
+    const merged = [...srt.subtitles, ...added].sort((a, b) => a.start_time - b.start_time || a.end_time - b.end_time);
+    setError("");
+    setIsSavingSrt(true);
+    try {
+      const result = await postJson("/api/srt/save-copy", {
+        path: srt.stored_path,
+        video_id: video.video_id,
+        video_path: video.stored_path,
+        subtitles: merged.map((subtitle, idx) => ({
+          index: idx + 1,
+          start_time: subtitle.start_time,
+          end_time: subtitle.end_time,
+          text: subtitle.text,
+          representative_time: subtitle.representative_time,
+          speaker: subtitle.speaker ?? null,
+          exclude_from_training: Boolean(subtitle.exclude_from_training),
+          exclude_reason: subtitle.exclude_from_training ? subtitle.exclude_reason || "" : "",
+        })),
+      });
+      setSrt((current) => ({ ...current, filename: result.path.split("/").pop(), stored_path: result.path, subtitles: merged }));
+      setCurrentProjectId(result.project_id);
+      setSelectedProjectId(result.project_id || "");
+      setActiveSubtitleIndex(null);
+      lastPersistedProgressRef.current = { projectId: result.project_id, index: null };
+      setSelectedSubtitleIndices([]);
+      setTranscriptionCandidates(null);
+      setSelectedCandidates([]);
+      await refreshSavedProjects();
+      setStatusMessage(`${added.length} 件を追加し、${result.path} に別の作業として保存しました。追加した字幕の話者と代表フレームを確認してください。`);
+    } catch (saveError) {
+      setError(saveError.message);
+    } finally {
+      setIsSavingSrt(false);
     }
   }
 
@@ -518,6 +579,18 @@ export default function App() {
       });
 
       return { ...currentSrt, subtitles };
+    });
+  }
+
+  function updateSubtitleSpeaker(idx, speaker) {
+    setSrt((currentSrt) => {
+      if (!currentSrt) return currentSrt;
+      return {
+        ...currentSrt,
+        subtitles: currentSrt.subtitles.map((subtitle, subtitleIndex) =>
+          subtitleIndex === idx ? { ...subtitle, speaker: speaker || null } : subtitle,
+        ),
+      };
     });
   }
 
@@ -667,6 +740,11 @@ export default function App() {
     }
 
     const subtitlesToMerge = srt.subtitles.slice(firstIndex, lastIndex + 1);
+    const speakers = new Set(subtitlesToMerge.map((subtitle) => subtitle.speaker));
+    if (speakers.size > 1) {
+      setError("話者が異なる字幕や、話者未選択の字幕は結合できません。話者を確認してください。");
+      return;
+    }
     const startTime = subtitlesToMerge[0].start_time;
     const endTime = subtitlesToMerge[subtitlesToMerge.length - 1].end_time;
     const midpoint = startTime + (endTime - startTime) / 2;
@@ -801,6 +879,7 @@ export default function App() {
           end_time: subtitle.end_time,
           text: subtitle.text,
           representative_time: subtitle.representative_time,
+          speaker: subtitle.speaker ?? null,
           exclude_from_training: Boolean(subtitle.exclude_from_training),
           exclude_reason: subtitle.exclude_from_training ? subtitle.exclude_reason || "" : "",
         })),
@@ -914,6 +993,7 @@ export default function App() {
           end_time: subtitle.end_time,
           text: subtitle.text,
           representative_time: subtitle.representative_time,
+          speaker: subtitle.speaker ?? null,
           exclude_from_training: Boolean(subtitle.exclude_from_training),
           exclude_reason: subtitle.exclude_from_training ? subtitle.exclude_reason || "" : "",
         })),
@@ -1146,6 +1226,40 @@ export default function App() {
               </button>
             </div>
           </div>
+          {transcriptionCandidates && (
+            <section className="candidate-review" aria-label="文字起こし候補">
+              <div className="candidate-heading">
+                <strong>新しい文字起こし候補</strong>
+                <span>{selectedCandidates.length} 件選択</span>
+              </div>
+              <div className="candidate-list">
+                {transcriptionCandidates.subtitles.map((candidate, idx) => {
+                  const overlaps = srt.subtitles.filter((subtitle) => candidate.start_time < subtitle.end_time && subtitle.start_time < candidate.end_time);
+                  return (
+                    <div className="candidate-row" key={idx}>
+                      <label>
+                        <input type="checkbox" checked={selectedCandidates.includes(idx)} onChange={(event) => setSelectedCandidates((current) => event.target.checked ? [...current, idx] : current.filter((item) => item !== idx))} />
+                        <span>{candidate.text}</span>
+                      </label>
+                      <button type="button" className="candidate-time" onClick={() => {
+                        if (!videoRef.current) return;
+                        videoRef.current.currentTime = candidate.start_time;
+                        stopAtTimeRef.current = candidate.end_time;
+                        videoRef.current.play().catch(() => {});
+                      }}>{formatTime(candidate.start_time)} - {formatTime(candidate.end_time)}</button>
+                      {overlaps.length > 0 && <span className="candidate-overlap">重なる既存字幕: {overlaps.map((item) => item.text).join(" / ")}</span>}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="candidate-actions">
+                <button className="pane-action-button" type="button" disabled={isSavingSrt || selectedCandidates.length === transcriptionCandidates.subtitles.length} onClick={() => setSelectedCandidates(transcriptionCandidates.subtitles.map((_, idx) => idx))}>全選択</button>
+                <button className="pane-action-button" type="button" disabled={isSavingSrt || !selectedCandidates.length} onClick={() => setSelectedCandidates([])}>選択を解除</button>
+                <button className="pane-action-button" type="button" disabled={!selectedCandidates.length || isSavingSrt} onClick={integrateCandidates}>選択を追加して別保存</button>
+                <button className="pane-action-button" type="button" disabled={isSavingSrt} onClick={() => { setTranscriptionCandidates(null); setSelectedCandidates([]); }}>候補を閉じる</button>
+              </div>
+            </section>
+          )}
           {srt?.subtitles?.length ? (
             <div className="subtitle-list">
               <div className="subtitle-insert-divider">
@@ -1234,6 +1348,18 @@ export default function App() {
                         <em>未設定</em>
                       )}
                     </div>
+                    <label className="speaker-field">
+                      <span>話者</span>
+                      <select
+                        aria-label={`No. ${idx + 1} の話者`}
+                        value={subtitle.speaker ?? ""}
+                        onChange={(event) => updateSubtitleSpeaker(idx, event.target.value)}
+                      >
+                        <option value="">未選択</option>
+                        <option value="trainer">歩行訓練士</option>
+                        <option value="visually_impaired">視覚障害者</option>
+                      </select>
+                    </label>
                     <div className="exclude-control">
                       <label>
                         <input
