@@ -26,3 +26,22 @@ export function findSpeakerOverlaps(subtitles) {
   }
   return overlaps;
 }
+
+export function createSpeakerOverlapSelector(calculate = findSpeakerOverlaps) {
+  let previous = null;
+  let result = [];
+
+  return (subtitles) => {
+    const unchanged = previous !== null && previous.length === subtitles.length &&
+      subtitles.every((subtitle, index) =>
+        subtitle.start_time === previous[index].start_time &&
+        subtitle.end_time === previous[index].end_time &&
+        subtitle.speaker === previous[index].speaker
+      );
+    if (unchanged) return result;
+
+    previous = subtitles.map(({ start_time, end_time, speaker }) => ({ start_time, end_time, speaker }));
+    result = calculate(subtitles);
+    return result;
+  };
+}

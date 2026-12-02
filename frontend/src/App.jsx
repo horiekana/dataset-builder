@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_EXPORT_FORMATS, EXPORT_FORMAT_OPTIONS } from "./exporters";
-import { findSpeakerOverlaps } from "./subtitleOverlaps.mjs";
+import { createSpeakerOverlapSelector } from "./subtitleOverlaps.mjs";
+import { mergeSubtitles } from "./mergeSubtitles.mjs";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
@@ -113,13 +114,6 @@ function getInsertSubtitleTimes(subtitles, insertIndex) {
   return { startTime, endTime };
 }
 
-function mergeSubtitleText(subtitles) {
-  return subtitles
-    .map((subtitle) => subtitle.text.trim())
-    .filter(Boolean)
-    .join("");
-}
-
 async function uploadFile(endpoint, file) {
   const formData = new FormData();
   formData.append("file", file);
@@ -165,7 +159,179 @@ async function getJson(endpoint) {
   return response.json();
 }
 
+const SubtitleRow = React.memo(function SubtitleRow({ subtitle, idx, active, selected, busy, showDivider, video, actions }) {
+  return (
+                <React.Fragment>
+                <article
+                  className={`subtitle-row ${active ? "active" : ""} ${selected ? "selected" : ""} ${subtitle.exclude_from_training ? "excluded" : ""}`}
+                  data-speaker={subtitle.speaker ?? "unknown"}
+                  id={`subtitle-row-${idx + 1}`}
+                  onFocusCapture={() => actions.current.rememberWorkPosition(idx)}
+                >
+                  <div className="subtitle-controls">
+                    <label className="subtitle-selection">
+                      <input
+                        aria-label={`No. ${idx + 1} を結合対象に選択`}
+                        checked={selected}
+                        disabled={busy}
+                        onChange={() => actions.current.toggleSubtitleSelection(idx)}
+                        type="checkbox"
+                      />
+                      <span>No. {idx + 1}</span>
+                    </label>
+                    <button
+                      className="subtitle-jump"
+                      onClick={() => actions.current.jumpToSubtitle(subtitle, idx)}
+                      type="button"
+                    >
+                      {formatTime(subtitle.start_time)}
+                    </button>
+                    <div className="time-fields">
+                    <label className="time-field">
+                      <span>start</span>
+                      <input
+                        className={!secondsInputIsValid(subtitle.start_time_input ?? "") ? "invalid" : ""}
+                        inputMode="decimal"
+                        min="0"
+                        onBlur={() => actions.current.normalizeSubtitleTime(idx, "start_time")}
+                        onChange={(event) => actions.current.updateSubtitleTime(idx, "start_time", event.target.value)}
+                        step="0.001"
+                        type="text"
+                        value={subtitle.start_time_input ?? formatSeconds(subtitle.start_time)}
+                      />
+                    </label>
+                    <label className="time-field">
+                      <span>end</span>
+                      <input
+                        className={!secondsInputIsValid(subtitle.end_time_input ?? "") ? "invalid" : ""}
+                        inputMode="decimal"
+                        min="0"
+                        onBlur={() => actions.current.normalizeSubtitleTime(idx, "end_time")}
+                        onChange={(event) => actions.current.updateSubtitleTime(idx, "end_time", event.target.value)}
+                        step="0.001"
+                        type="text"
+                        value={subtitle.end_time_input ?? formatSeconds(subtitle.end_time)}
+                      />
+                    </label>
+                    </div>
+                    <div className={subtitle.end_time <= subtitle.start_time ? "duration invalid" : "duration"}>
+                      {formatSeconds(subtitle.end_time - subtitle.start_time)} sec
+                    </div>
+                    <div className="representative-frame-control">
+                      <span>representative</span>
+                      <button onClick={() => actions.current.setRepresentativeFrame(idx)} type="button">
+                        現在を設定
+                      </button>
+                      {subtitle.representative_time !== null && subtitle.representative_time !== undefined ? (
+                        <>
+                          <button
+                            className="representative-time"
+                            onClick={() => actions.current.jumpToRepresentativeFrame(subtitle, idx)}
+                            type="button"
+                          >
+                            {formatSeconds(subtitle.representative_time)}
+                          </button>
+                          <button onClick={() => actions.current.clearRepresentativeFrame(idx)} type="button">
+                            解除
+                          </button>
+                        </>
+                      ) : (
+                        <em>未設定</em>
+                      )}
+                    </div>
+                    <label className="speaker-field" data-speaker={subtitle.speaker ?? "unknown"}>
+                      <span>話者</span>
+                      <select
+                        aria-label={`No. ${idx + 1} の話者`}
+                        value={subtitle.speaker ?? ""}
+                        onChange={(event) => actions.current.updateSubtitleSpeaker(idx, event.target.value)}
+                      >
+                        <option value="">未選択</option>
+                        <option value="trainer">歩行訓練士</option>
+                        <option value="visually_impaired">視覚障害者</option>
+                      </select>
+                    </label>
+                    <div className="exclude-control">
+                      <label>
+                        <input
+                          checked={Boolean(subtitle.exclude_from_training)}
+                          onChange={(event) => actions.current.updateSubtitleExclusion(idx, { exclude_from_training: event.target.checked })}
+                          type="checkbox"
+                        />
+                        <span>学習に使わない</span>
+                      </label>
+                      {subtitle.exclude_from_training && (
+                        <select
+                          aria-label={`No. ${idx + 1} の除外理由`}
+                          className="exclude-reason"
+                          onChange={(event) => actions.current.updateSubtitleExclusion(idx, { exclude_reason: event.target.value })}
+                          value={subtitle.exclude_reason || ""}
+                        >
+                          <option value="">理由を選択（任意）</option>
+                          {EXCLUDE_REASON_OPTIONS.map((reason) => (
+                            <option key={reason} value={reason}>
+                              {reason}
+                            </option>
+                          ))}
+                          {subtitle.exclude_reason && !EXCLUDE_REASON_OPTIONS.includes(subtitle.exclude_reason) && (
+                            <option value={subtitle.exclude_reason}>{subtitle.exclude_reason}</option>
+                          )}
+                        </select>
+                      )}
+                    </div>
+                    <div className="subtitle-edit-actions">
+                      <button className="danger" onClick={() => actions.current.deleteSubtitle(idx)} type="button">
+                        削除
+                      </button>
+                    </div>
+                  </div>
+                  <div className="subtitle-main">
+                    <textarea
+                      aria-label={`${formatTime(subtitle.start_time)} の字幕`}
+                      className="subtitle-editor"
+                      onChange={(event) => actions.current.updateSubtitleText(idx, event.target.value)}
+                      rows={Math.max(2, subtitle.text.split("\n").length)}
+                      value={subtitle.text}
+                    />
+                    <div className="representative-preview">
+                      {representativeFramePreviewUrl(video, subtitle) ? (
+                        <button
+                          aria-label="代表フレームの位置へ移動"
+                          className="representative-preview-button"
+                          onClick={() => actions.current.jumpToRepresentativeFrame(subtitle, idx)}
+                          type="button"
+                        >
+                          <img
+                            alt=""
+                            loading="lazy"
+                            src={representativeFramePreviewUrl(video, subtitle)}
+                          />
+                        </button>
+                      ) : (
+                        <div className="representative-preview-empty">代表フレーム未設定</div>
+                      )}
+                    </div>
+                  </div>
+                </article>
+                {(showDivider) && (
+                  <div className="subtitle-insert-divider">
+                    <button
+                      aria-label={`No. ${idx + 1} の直後に字幕を追加`}
+                      title={`No. ${idx + 1} の直後に字幕を追加`}
+                      disabled={busy}
+                      onClick={() => actions.current.addSubtitleAtPosition(idx + 1)}
+                      type="button"
+                    >
+                      +
+                    </button>
+                  </div>
+                )}
+                </React.Fragment>
+  );
+});
+
 export default function App() {
+  const subtitleActionsRef = useRef(null);
   const videoRef = useRef(null);
   const copyToastTimerRef = useRef(null);
   const stopAtTimeRef = useRef(null);
@@ -204,10 +370,8 @@ export default function App() {
     return `${API_BASE}${video.stream_url}`;
   }, [video]);
 
-  const speakerOverlaps = useMemo(
-    () => findSpeakerOverlaps(srt?.subtitles ?? []),
-    [srt?.subtitles],
-  );
+  const selectSpeakerOverlaps = useMemo(() => createSpeakerOverlapSelector(), []);
+  const speakerOverlaps = selectSpeakerOverlaps(srt?.subtitles ?? []);
 
   const activityMessage = isExportingClips
     ? "選択された形式のデータセットを書き出しています..."
@@ -594,7 +758,11 @@ export default function App() {
 
       const subtitles = currentSrt.subtitles.map((subtitle, subtitleIndex) => {
         if (subtitleIndex !== idx) return subtitle;
-        return { ...subtitle, ...changes };
+        const updated = { ...subtitle, ...changes };
+        if (changes.exclude_from_training === true && !updated.exclude_reason) {
+          updated.exclude_reason = "対話・雑談";
+        }
+        return updated;
       });
 
       return { ...currentSrt, subtitles };
@@ -754,54 +922,18 @@ export default function App() {
       return;
     }
 
-    const firstIndex = selectedIndices[0];
-    const lastIndex = selectedIndices[selectedIndices.length - 1];
-    if (lastIndex - firstIndex + 1 !== selectedIndices.length) {
-      setError("結合できるのは連続した字幕だけです。");
+    let result;
+    try {
+      result = mergeSubtitles(srt.subtitles, selectedIndices);
+    } catch (mergeError) {
+      setError(mergeError.message);
       return;
     }
-
-    const subtitlesToMerge = srt.subtitles.slice(firstIndex, lastIndex + 1);
-    const speakers = new Set(subtitlesToMerge.map((subtitle) => subtitle.speaker));
-    if (speakers.size > 1) {
-      setError("話者が異なる字幕や、話者未選択の字幕は結合できません。話者を確認してください。");
-      return;
-    }
-    const startTime = subtitlesToMerge[0].start_time;
-    const endTime = subtitlesToMerge[subtitlesToMerge.length - 1].end_time;
-    const midpoint = startTime + (endTime - startTime) / 2;
-    const representativeTime = subtitlesToMerge
-      .map((subtitle) => subtitle.representative_time)
-      .filter((time) => time !== null && time !== undefined && time >= startTime && time <= endTime)
-      .sort((left, right) => Math.abs(left - midpoint) - Math.abs(right - midpoint))[0] ?? null;
-    const mergedSubtitle = {
-      ...subtitlesToMerge[0],
-      start_time: startTime,
-      end_time: endTime,
-      start_time_input: formatSeconds(startTime),
-      end_time_input: formatSeconds(endTime),
-      text: mergeSubtitleText(subtitlesToMerge),
-      representative_time: representativeTime,
-      exclude_from_training: subtitlesToMerge.some((subtitle) => subtitle.exclude_from_training),
-      exclude_reason:
-        subtitlesToMerge.map((subtitle) => (subtitle.exclude_reason || "").trim()).find(Boolean) ?? "",
-    };
-
-    setSrt((currentSrt) => {
-      if (!currentSrt) return currentSrt;
-      return {
-        ...currentSrt,
-        subtitles: [
-          ...currentSrt.subtitles.slice(0, firstIndex),
-          mergedSubtitle,
-          ...currentSrt.subtitles.slice(lastIndex + 1),
-        ],
-      };
-    });
+    setSrt((currentSrt) => currentSrt ? { ...currentSrt, subtitles: result.subtitles } : currentSrt);
     setSelectedSubtitleIndices([]);
-    rememberWorkPosition(firstIndex);
+    rememberWorkPosition(result.firstIndex);
     setError("");
-    setStatusMessage(`No. ${firstIndex + 1} から No. ${lastIndex + 1} を1件の字幕に結合しました。Command + S で保存できます。`);
+    setStatusMessage(`選択した ${selectedIndices.length} 件を結合しました。間の別話者の字幕は残ります。Command + S で保存できます。`);
   }
 
   function addSubtitleAtPosition(insertIndex) {
@@ -820,6 +952,7 @@ export default function App() {
       const subtitles = [...currentSrt.subtitles];
       const { startTime, endTime } = getInsertSubtitleTimes(subtitles, boundedInsertIndex);
       const nextSubtitle = createSubtitle(startTime, endTime);
+      if (speakerFilter !== "all") nextSubtitle.speaker = speakerFilter;
       subtitles.splice(boundedInsertIndex, 0, nextSubtitle);
 
       setError("");
@@ -1031,6 +1164,24 @@ export default function App() {
       setIsExportingClips(false);
     }
   }
+
+  useLayoutEffect(() => {
+    subtitleActionsRef.current = {
+      rememberWorkPosition,
+      toggleSubtitleSelection,
+      jumpToSubtitle,
+      normalizeSubtitleTime,
+      updateSubtitleTime,
+      setRepresentativeFrame,
+      jumpToRepresentativeFrame,
+      clearRepresentativeFrame,
+      updateSubtitleSpeaker,
+      updateSubtitleExclusion,
+      deleteSubtitle,
+      updateSubtitleText,
+      addSubtitleAtPosition,
+    };
+  });
 
   return (
     <main className="app-shell">
@@ -1272,7 +1423,7 @@ export default function App() {
                 className="pane-action-button merge-subtitles-button"
                 disabled={selectedSubtitleIndices.length < 2 || isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
                 onClick={mergeSelectedSubtitles}
-                title="選択した連続字幕を結合 (Command + Shift + M)"
+                title="選択した同じ話者の字幕を結合 (Command + Shift + M)"
                 type="button"
               >
                 選択を結合{selectedSubtitleIndices.length ? ` (${selectedSubtitleIndices.length})` : ""}
@@ -1329,184 +1480,42 @@ export default function App() {
           {srt?.subtitles?.length ? (
             <div className="subtitle-list">
               {speakerFilter !== "all" && !srt.subtitles.some((subtitle) => subtitle.speaker === speakerFilter) && (
-                <div className="empty-state">該当する字幕はありません。</div>
+                <div className="empty-state">
+                  <span>該当する字幕はありません。</span>
+                  <button
+                    aria-label="この話者の字幕を末尾に追加"
+                    className="subtitle-add-empty-button"
+                    disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
+                    onClick={() => addSubtitleAtPosition(srt.subtitles.length)}
+                    type="button"
+                  >
+                    +
+                  </button>
+                </div>
               )}
-              {speakerFilter === "all" && <div className="subtitle-insert-divider">
+              {(speakerFilter === "all" || srt.subtitles.some((subtitle) => subtitle.speaker === speakerFilter)) && <div className="subtitle-insert-divider">
                 <button
-                  aria-label="この位置に字幕を追加"
+                  aria-label="表示中の最初の字幕の直前に追加"
+                  title="表示中の最初の字幕の直前に追加"
                   disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
-                  onClick={() => addSubtitleAtPosition(0)}
+                  onClick={() => addSubtitleAtPosition(speakerFilter === "all" ? 0 : srt.subtitles.findIndex((subtitle) => subtitle.speaker === speakerFilter))}
                   type="button"
                 >
                   +
                 </button>
               </div>}
               {srt.subtitles.map((subtitle, idx) => speakerFilter !== "all" && subtitle.speaker !== speakerFilter ? null : (
-                <React.Fragment key={idx}>
-                <article
-                  className={`subtitle-row ${activeSubtitleIndex === idx ? "active" : ""} ${selectedSubtitleIndices.includes(idx) ? "selected" : ""} ${subtitle.exclude_from_training ? "excluded" : ""}`}
-                  data-speaker={subtitle.speaker ?? "unknown"}
-                  id={`subtitle-row-${idx + 1}`}
-                  onFocusCapture={() => rememberWorkPosition(idx)}
-                >
-                  <div className="subtitle-controls">
-                    <label className="subtitle-selection">
-                      <input
-                        aria-label={`No. ${idx + 1} を結合対象に選択`}
-                        checked={selectedSubtitleIndices.includes(idx)}
-                        disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
-                        onChange={() => toggleSubtitleSelection(idx)}
-                        type="checkbox"
-                      />
-                      <span>No. {idx + 1}</span>
-                    </label>
-                    <button
-                      className="subtitle-jump"
-                      onClick={() => jumpToSubtitle(subtitle, idx)}
-                      type="button"
-                    >
-                      {formatTime(subtitle.start_time)}
-                    </button>
-                    <div className="time-fields">
-                    <label className="time-field">
-                      <span>start</span>
-                      <input
-                        className={!secondsInputIsValid(subtitle.start_time_input ?? "") ? "invalid" : ""}
-                        inputMode="decimal"
-                        min="0"
-                        onBlur={() => normalizeSubtitleTime(idx, "start_time")}
-                        onChange={(event) => updateSubtitleTime(idx, "start_time", event.target.value)}
-                        step="0.001"
-                        type="text"
-                        value={subtitle.start_time_input ?? formatSeconds(subtitle.start_time)}
-                      />
-                    </label>
-                    <label className="time-field">
-                      <span>end</span>
-                      <input
-                        className={!secondsInputIsValid(subtitle.end_time_input ?? "") ? "invalid" : ""}
-                        inputMode="decimal"
-                        min="0"
-                        onBlur={() => normalizeSubtitleTime(idx, "end_time")}
-                        onChange={(event) => updateSubtitleTime(idx, "end_time", event.target.value)}
-                        step="0.001"
-                        type="text"
-                        value={subtitle.end_time_input ?? formatSeconds(subtitle.end_time)}
-                      />
-                    </label>
-                    </div>
-                    <div className={subtitle.end_time <= subtitle.start_time ? "duration invalid" : "duration"}>
-                      {formatSeconds(subtitle.end_time - subtitle.start_time)} sec
-                    </div>
-                    <div className="representative-frame-control">
-                      <span>representative</span>
-                      <button onClick={() => setRepresentativeFrame(idx)} type="button">
-                        現在を設定
-                      </button>
-                      {subtitle.representative_time !== null && subtitle.representative_time !== undefined ? (
-                        <>
-                          <button
-                            className="representative-time"
-                            onClick={() => jumpToRepresentativeFrame(subtitle, idx)}
-                            type="button"
-                          >
-                            {formatSeconds(subtitle.representative_time)}
-                          </button>
-                          <button onClick={() => clearRepresentativeFrame(idx)} type="button">
-                            解除
-                          </button>
-                        </>
-                      ) : (
-                        <em>未設定</em>
-                      )}
-                    </div>
-                    <label className="speaker-field" data-speaker={subtitle.speaker ?? "unknown"}>
-                      <span>話者</span>
-                      <select
-                        aria-label={`No. ${idx + 1} の話者`}
-                        value={subtitle.speaker ?? ""}
-                        onChange={(event) => updateSubtitleSpeaker(idx, event.target.value)}
-                      >
-                        <option value="">未選択</option>
-                        <option value="trainer">歩行訓練士</option>
-                        <option value="visually_impaired">視覚障害者</option>
-                      </select>
-                    </label>
-                    <div className="exclude-control">
-                      <label>
-                        <input
-                          checked={Boolean(subtitle.exclude_from_training)}
-                          onChange={(event) => updateSubtitleExclusion(idx, { exclude_from_training: event.target.checked })}
-                          type="checkbox"
-                        />
-                        <span>学習に使わない</span>
-                      </label>
-                      {subtitle.exclude_from_training && (
-                        <select
-                          aria-label={`No. ${idx + 1} の除外理由`}
-                          className="exclude-reason"
-                          onChange={(event) => updateSubtitleExclusion(idx, { exclude_reason: event.target.value })}
-                          value={subtitle.exclude_reason || ""}
-                        >
-                          <option value="">理由を選択（任意）</option>
-                          {EXCLUDE_REASON_OPTIONS.map((reason) => (
-                            <option key={reason} value={reason}>
-                              {reason}
-                            </option>
-                          ))}
-                          {subtitle.exclude_reason && !EXCLUDE_REASON_OPTIONS.includes(subtitle.exclude_reason) && (
-                            <option value={subtitle.exclude_reason}>{subtitle.exclude_reason}</option>
-                          )}
-                        </select>
-                      )}
-                    </div>
-                    <div className="subtitle-edit-actions">
-                      <button className="danger" onClick={() => deleteSubtitle(idx)} type="button">
-                        削除
-                      </button>
-                    </div>
-                  </div>
-                  <div className="subtitle-main">
-                    <textarea
-                      aria-label={`${formatTime(subtitle.start_time)} の字幕`}
-                      className="subtitle-editor"
-                      onChange={(event) => updateSubtitleText(idx, event.target.value)}
-                      rows={Math.max(2, subtitle.text.split("\n").length)}
-                      value={subtitle.text}
-                    />
-                    <div className="representative-preview">
-                      {representativeFramePreviewUrl(video, subtitle) ? (
-                        <button
-                          aria-label="代表フレームの位置へ移動"
-                          className="representative-preview-button"
-                          onClick={() => jumpToRepresentativeFrame(subtitle, idx)}
-                          type="button"
-                        >
-                          <img
-                            alt=""
-                            loading="lazy"
-                            src={representativeFramePreviewUrl(video, subtitle)}
-                          />
-                        </button>
-                      ) : (
-                        <div className="representative-preview-empty">代表フレーム未設定</div>
-                      )}
-                    </div>
-                  </div>
-                </article>
-                {speakerFilter === "all" && idx < srt.subtitles.length - 1 && (
-                  <div className="subtitle-insert-divider">
-                    <button
-                      aria-label="この位置に字幕を追加"
-                      disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
-                      onClick={() => addSubtitleAtPosition(idx + 1)}
-                      type="button"
-                    >
-                      +
-                    </button>
-                  </div>
-                )}
-                </React.Fragment>
+                <SubtitleRow
+                  key={idx}
+                  subtitle={subtitle}
+                  idx={idx}
+                  active={activeSubtitleIndex === idx}
+                  selected={selectedSubtitleIndices.includes(idx)}
+                  busy={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
+                  showDivider={speakerFilter !== "all" || idx < srt.subtitles.length - 1}
+                  video={video}
+                  actions={subtitleActionsRef}
+                />
               ))}
               {speakerFilter === "all" && <div className="subtitle-insert-divider">
                 <button
