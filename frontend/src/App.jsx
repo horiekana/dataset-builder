@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_EXPORT_FORMATS, EXPORT_FORMAT_OPTIONS } from "./exporters";
+import { findSpeakerOverlaps } from "./subtitleOverlaps.mjs";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
@@ -175,6 +176,7 @@ export default function App() {
   const [selectedCandidates, setSelectedCandidates] = useState([]);
   const [activeSubtitleIndex, setActiveSubtitleIndex] = useState(null);
   const [selectedSubtitleIndices, setSelectedSubtitleIndices] = useState([]);
+  const [speakerFilter, setSpeakerFilter] = useState("all");
   const [currentVideoTime, setCurrentVideoTime] = useState(0);
   const [isUploadingVideo, setIsUploadingVideo] = useState(false);
   const [isUploadingSrt, setIsUploadingSrt] = useState(false);
@@ -191,6 +193,7 @@ export default function App() {
   const [savedProjects, setSavedProjects] = useState([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [currentProjectId, setCurrentProjectId] = useState(null);
+  const [showFileInputs, setShowFileInputs] = useState(false);
   const [isLoadingProject, setIsLoadingProject] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [copyMessage, setCopyMessage] = useState("");
@@ -200,6 +203,11 @@ export default function App() {
     if (!video?.stream_url) return "";
     return `${API_BASE}${video.stream_url}`;
   }, [video]);
+
+  const speakerOverlaps = useMemo(
+    () => findSpeakerOverlaps(srt?.subtitles ?? []),
+    [srt?.subtitles],
+  );
 
   const activityMessage = isExportingClips
     ? "選択された形式のデータセットを書き出しています..."
@@ -334,6 +342,7 @@ export default function App() {
       const result = await getJson(`/api/projects/${encodeURIComponent(selectedProjectId)}`);
       setVideo(result.video);
       setSrt(normalizeLoadedSubtitles(result.srt));
+      setShowFileInputs(false);
       setTranscriptionCandidates(null);
       setSelectedCandidates([]);
       setSelectedSubtitleIndices([]);
@@ -481,6 +490,7 @@ export default function App() {
       });
       setSrt((current) => ({ ...current, filename: result.path.split("/").pop(), stored_path: result.path, subtitles: merged }));
       setCurrentProjectId(result.project_id);
+      setShowFileInputs(false);
       setSelectedProjectId(result.project_id || "");
       setActiveSubtitleIndex(null);
       lastPersistedProgressRef.current = { projectId: result.project_id, index: null };
@@ -494,6 +504,15 @@ export default function App() {
     } finally {
       setIsSavingSrt(false);
     }
+  }
+
+  function showOverlappingSubtitle(index) {
+    setSpeakerFilter("all");
+    setSelectedSubtitleIndices([]);
+    rememberWorkPosition(index);
+    window.setTimeout(() => {
+      document.getElementById(`subtitle-row-${index + 1}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 0);
   }
 
   function jumpToSubtitle(subtitle, idx) {
@@ -583,6 +602,9 @@ export default function App() {
   }
 
   function updateSubtitleSpeaker(idx, speaker) {
+    if (speakerFilter !== "all" && speaker !== speakerFilter) {
+      setSelectedSubtitleIndices((indices) => indices.filter((index) => index !== idx));
+    }
     setSrt((currentSrt) => {
       if (!currentSrt) return currentSrt;
       return {
@@ -890,6 +912,7 @@ export default function App() {
       if (result.project_id) {
         setSelectedProjectId(result.project_id);
         setCurrentProjectId(result.project_id);
+        setShowFileInputs(false);
         lastPersistedProgressRef.current = {
           projectId: result.project_id,
           index: result.last_worked_subtitle_index,
@@ -1019,6 +1042,7 @@ export default function App() {
         <div className="status-pill">master.jsonl 未保存</div>
       </header>
 
+      <div className="setup-row">
       <section className="dataset-settings-card" aria-label="データ保存先">
         <label className="dataset-dir-field">
           <span>データ保存先</span>
@@ -1074,17 +1098,18 @@ export default function App() {
         </button>
       </section>
 
-      <section className="toolbar" aria-label="ファイル読み込みと書き出し">
-        <div className="toolbar-card import-card" aria-label="インポート">
-          <label className="file-field">
+      </div>
+      <section className={`toolbar ${currentProjectId && !showFileInputs ? "toolbar-compact" : ""}`} aria-label="ファイル読み込みと書き出し">
+        <div className={`toolbar-card import-card ${currentProjectId && !showFileInputs ? "import-card-compact" : ""}`} aria-label="インポート">
+          {(!currentProjectId || showFileInputs) && <label className="file-field">
             <span>動画ファイル</span>
             <input type="file" accept="video/*,.mkv" onChange={handleVideoChange} />
-          </label>
+          </label>}
           <div className="subtitle-import-group">
-            <label className="file-field">
+            {(!currentProjectId || showFileInputs) && <label className="file-field">
               <span>SRT字幕</span>
               <input type="file" accept=".srt" onChange={handleSrtChange} />
-            </label>
+            </label>}
             <div className="transcribe-controls">
               <label className="select-field">
                 <span>Whisperモデル</span>
@@ -1095,6 +1120,7 @@ export default function App() {
                 >
                   <option value="base">base</option>
                   <option value="small">small</option>
+                  <option value="kotoba-whisper-v2.0">kotoba-whisper v2.0（日本語向け・時間がかかる）</option>
                 </select>
               </label>
               <button
@@ -1106,6 +1132,15 @@ export default function App() {
                 {isTranscribing ? "文字起こし中..." : "文字起こし"}
               </button>
             </div>
+            {currentProjectId && (
+              <button
+                className="pane-action-button import-toggle"
+                onClick={() => setShowFileInputs((shown) => !shown)}
+                type="button"
+              >
+                {showFileInputs ? "ファイル選択を閉じる" : "別のファイルを選択"}
+              </button>
+            )}
           </div>
         </div>
         <div className="toolbar-card export-card" aria-label="書き出し">
@@ -1189,6 +1224,22 @@ export default function App() {
                     {formatSeconds(currentVideoTime)}
                   </button>
                 </div>
+                {speakerOverlaps.length > 0 && (
+                  <section className="overlap-warning" aria-label="同じ話者の字幕の重なり">
+                    <strong>同じ話者の字幕が重なっています（{speakerOverlaps.length}組）</strong>
+                    <ul>
+                      {speakerOverlaps.map((overlap) => (
+                        <li key={`${overlap.firstIndex}-${overlap.secondIndex}`}>
+                          <span>{overlap.speaker === "trainer" ? "歩行訓練士" : "視覚障害者"}</span>
+                          <button type="button" onClick={() => showOverlappingSubtitle(overlap.firstIndex)}>No. {overlap.firstIndex + 1}</button>
+                          <span>と</span>
+                          <button type="button" onClick={() => showOverlappingSubtitle(overlap.secondIndex)}>No. {overlap.secondIndex + 1}</button>
+                          <span>{formatSeconds(overlap.startTime)} - {formatSeconds(overlap.endTime)} 秒</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
               </div>
             </>
           ) : (
@@ -1197,18 +1248,28 @@ export default function App() {
         </div>
 
         <div className="subtitle-pane">
-          <div className="pane-header">
+          <div className="pane-header subtitle-pane-header">
             <div>
-              <h2>字幕一覧</h2>
-              <span>
-                {srt
-                  ? `${srt.subtitles.length} 件（学習除外 ${srt.subtitles.filter((subtitle) => subtitle.exclude_from_training).length} 件）`
-                  : "未選択"}
-              </span>
+              <div className="subtitle-title-line">
+                <h2>字幕一覧</h2>
+                <select
+                  aria-label="話者で字幕を絞り込む"
+                  className="speaker-filter"
+                  value={speakerFilter}
+                  onChange={(event) => {
+                    setSpeakerFilter(event.target.value);
+                    setSelectedSubtitleIndices([]);
+                  }}
+                >
+                  <option value="all">全て</option>
+                  <option value="trainer">歩行訓練士</option>
+                  <option value="visually_impaired">視覚障害者</option>
+                </select>
+              </div>
             </div>
             <div className="pane-actions">
               <button
-                className="pane-action-button"
+                className="pane-action-button merge-subtitles-button"
                 disabled={selectedSubtitleIndices.length < 2 || isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
                 onClick={mergeSelectedSubtitles}
                 title="選択した連続字幕を結合 (Command + Shift + M)"
@@ -1225,6 +1286,11 @@ export default function App() {
                 代表フレーム自動設定
               </button>
             </div>
+            <span className="subtitle-count">
+              {srt
+                ? `${speakerFilter === "all" ? srt.subtitles.length : srt.subtitles.filter((subtitle) => subtitle.speaker === speakerFilter).length} 件（全 ${srt.subtitles.length} 件・学習除外 ${srt.subtitles.filter((subtitle) => subtitle.exclude_from_training).length} 件）`
+                : "未選択"}
+            </span>
           </div>
           {transcriptionCandidates && (
             <section className="candidate-review" aria-label="文字起こし候補">
@@ -1262,7 +1328,10 @@ export default function App() {
           )}
           {srt?.subtitles?.length ? (
             <div className="subtitle-list">
-              <div className="subtitle-insert-divider">
+              {speakerFilter !== "all" && !srt.subtitles.some((subtitle) => subtitle.speaker === speakerFilter) && (
+                <div className="empty-state">該当する字幕はありません。</div>
+              )}
+              {speakerFilter === "all" && <div className="subtitle-insert-divider">
                 <button
                   aria-label="この位置に字幕を追加"
                   disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
@@ -1271,11 +1340,12 @@ export default function App() {
                 >
                   +
                 </button>
-              </div>
-              {srt.subtitles.map((subtitle, idx) => (
+              </div>}
+              {srt.subtitles.map((subtitle, idx) => speakerFilter !== "all" && subtitle.speaker !== speakerFilter ? null : (
                 <React.Fragment key={idx}>
                 <article
                   className={`subtitle-row ${activeSubtitleIndex === idx ? "active" : ""} ${selectedSubtitleIndices.includes(idx) ? "selected" : ""} ${subtitle.exclude_from_training ? "excluded" : ""}`}
+                  data-speaker={subtitle.speaker ?? "unknown"}
                   id={`subtitle-row-${idx + 1}`}
                   onFocusCapture={() => rememberWorkPosition(idx)}
                 >
@@ -1297,6 +1367,7 @@ export default function App() {
                     >
                       {formatTime(subtitle.start_time)}
                     </button>
+                    <div className="time-fields">
                     <label className="time-field">
                       <span>start</span>
                       <input
@@ -1323,6 +1394,7 @@ export default function App() {
                         value={subtitle.end_time_input ?? formatSeconds(subtitle.end_time)}
                       />
                     </label>
+                    </div>
                     <div className={subtitle.end_time <= subtitle.start_time ? "duration invalid" : "duration"}>
                       {formatSeconds(subtitle.end_time - subtitle.start_time)} sec
                     </div>
@@ -1348,7 +1420,7 @@ export default function App() {
                         <em>未設定</em>
                       )}
                     </div>
-                    <label className="speaker-field">
+                    <label className="speaker-field" data-speaker={subtitle.speaker ?? "unknown"}>
                       <span>話者</span>
                       <select
                         aria-label={`No. ${idx + 1} の話者`}
@@ -1422,7 +1494,7 @@ export default function App() {
                     </div>
                   </div>
                 </article>
-                {idx < srt.subtitles.length - 1 && (
+                {speakerFilter === "all" && idx < srt.subtitles.length - 1 && (
                   <div className="subtitle-insert-divider">
                     <button
                       aria-label="この位置に字幕を追加"
@@ -1436,7 +1508,7 @@ export default function App() {
                 )}
                 </React.Fragment>
               ))}
-              <div className="subtitle-insert-divider">
+              {speakerFilter === "all" && <div className="subtitle-insert-divider">
                 <button
                   aria-label="この位置に字幕を追加"
                   disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
@@ -1445,7 +1517,7 @@ export default function App() {
                 >
                   +
                 </button>
-              </div>
+              </div>}
             </div>
           ) : srt ? (
             <div className="empty-state">

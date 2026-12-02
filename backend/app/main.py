@@ -874,7 +874,23 @@ def apply_asr_corrections(subtitles: list[SubtitleItem], corrections: list[tuple
     return replaced
 
 
+# 文字起こしに使える Whisper モデル（画面の選択肢の値 → 読み込むモデルと、追加の設定）
+# kotoba-whisper は large-v3 を日本語向けに蒸留したモデル。初回は約1.5GBをダウンロードする。
+# 設定（chunk_length・condition_on_previous_text）はモデル配布元の推奨どおり。base・small はこれまでと同じ設定。
+WHISPER_MODELS: dict[str, tuple[str, dict]] = {
+    "base": ("base", {}),
+    "small": ("small", {}),
+    "kotoba-whisper-v2.0": (
+        "kotoba-tech/kotoba-whisper-v2.0-faster",
+        {"chunk_length": 15, "condition_on_previous_text": False},
+    ),
+}
+
+
 def transcribe_audio(audio_path: Path, model_size: str, language: str) -> list[SubtitleItem]:
+    if model_size not in WHISPER_MODELS:
+        raise HTTPException(status_code=400, detail=f"未対応のモデルです: {model_size}")
+    model_name, extra_options = WHISPER_MODELS[model_size]
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:
@@ -884,14 +900,28 @@ def transcribe_audio(audio_path: Path, model_size: str, language: str) -> list[S
         ) from exc
 
     try:
-        model = WhisperModel(model_size, device="cpu", compute_type="int8")
-        segments, _info = model.transcribe(
-            str(audio_path),
-            language=language or None,
-            vad_filter=True,
-            beam_size=5,
-            word_timestamps=True,
-        )
+        model = WhisperModel(model_name, device="cpu", compute_type="int8")
+
+        def run(word_timestamps: bool) -> list:
+            segments, _info = model.transcribe(
+                str(audio_path),
+                language=language or None,
+                vad_filter=True,
+                beam_size=5,
+                word_timestamps=word_timestamps,
+                **extra_options,
+            )
+            return list(segments)  # 実際の文字起こしはここで行われる
+
+        try:
+            segments = run(word_timestamps=True)
+        except Exception:
+            if not extra_options:
+                raise
+            # 単語ごとの時刻が取れないモデルだった場合は、区間の時刻だけで文字起こしする
+            segments = run(word_timestamps=False)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Transcription failed: {exc}") from exc
 
@@ -1405,6 +1435,8 @@ def transcribe_video(request: TranscribeRequest) -> SrtUploadResponse:
             "srt_filename": stored_path.name,
             "video_path": request.video_path,
             "model_size": request.model_size,
+            "model_name": WHISPER_MODELS.get(request.model_size, (request.model_size, {}))[0],
+            "model_options": WHISPER_MODELS.get(request.model_size, (request.model_size, {}))[1],
             "language": request.language,
             "corrections": [{"wrong": wrong, "right": right} for wrong, right in corrections],
             "replaced_count": replaced_count,

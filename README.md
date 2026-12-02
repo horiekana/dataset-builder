@@ -55,7 +55,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-`faster-whisper` は初回の文字起こし時にモデルをダウンロードします。文字起こしでは `base` と `small` を選択できます。まずは軽い `base`、精度を上げたい場合は `small` を使います。
+`faster-whisper` は初回の文字起こし時にモデルをダウンロードします。文字起こしでは `base`、`small`、`kotoba-whisper v2.0` を選択できます。まずは軽い `base`、精度を上げたい場合は `small` を使います。`kotoba-whisper v2.0`（[kotoba-tech/kotoba-whisper-v2.0-faster](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-faster)）は large-v3 を日本語向けに蒸留したモデルで、日本語の精度が高い代わりに時間がかかります。初回は約1.5GBをダウンロードします。配布元の推奨に合わせて `chunk_length=15`、`condition_on_previous_text=False` で実行します。
 
 ### 誤認識の自動置き換え
 
