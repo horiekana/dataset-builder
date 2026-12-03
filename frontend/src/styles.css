@@ -372,6 +372,20 @@ textarea {
   overflow: hidden;
 }
 
+/* 字幕の枠は左の動画の枠と同じ高さにそろえ、字幕一覧をその下端まで伸ばす。
+   contain: size で字幕の枠の中身が行の高さを押し上げないようにし、
+   行の高さは動画の枠だけで決まるようにしている。 */
+.subtitle-pane {
+  display: flex;
+  flex-direction: column;
+  contain: size;
+  min-height: 420px;
+}
+
+.subtitle-pane > * {
+  flex: none;
+}
+
 .pane-header {
   min-height: 54px;
   display: flex;
@@ -586,8 +600,9 @@ textarea {
   outline-offset: 2px;
 }
 
-.subtitle-list {
-  max-height: calc(100vh - 210px);
+.subtitle-pane > .subtitle-list {
+  flex: 1 1 0;
+  min-height: 0;
   overflow: auto;
 }
 
@@ -1099,7 +1114,14 @@ textarea {
     grid-template-columns: 1fr;
   }
 
-  .subtitle-list {
+  /* 1列表示では字幕の枠を中身に合わせた高さに戻す */
+  .subtitle-pane {
+    display: block;
+    contain: none;
+    min-height: 0;
+  }
+
+  .subtitle-pane > .subtitle-list {
     max-height: 520px;
   }
 }

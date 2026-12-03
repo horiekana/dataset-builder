@@ -4,6 +4,7 @@ import { createSpeakerOverlapSelector } from "./subtitleOverlaps.mjs";
 import { mergeSubtitles } from "./mergeSubtitles.mjs";
 import { getInsertSubtitleTimes } from "./insertSubtitleTimes.mjs";
 import { parseSeconds, secondsInputIsValid } from "./secondsInput.mjs";
+import { sortSubtitlesByTime } from "./sortSubtitles.mjs";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
@@ -1009,6 +1010,21 @@ export default function App() {
       return;
     }
 
+    // 保存のたびに字幕を時系列順（開始時刻順）に並べ替える。
+    // 選択中・作業中の字幕は、並べ替え後も同じ字幕を指すように位置を付け替える。
+    const { subtitles: sortedSubtitles, newIndexOf, changed: wasReordered } = sortSubtitlesByTime(srt.subtitles);
+    const sortedActiveIndex = activeSubtitleIndex === null ? null : newIndexOf[activeSubtitleIndex] ?? null;
+    if (wasReordered) {
+      setSrt({ ...srt, subtitles: sortedSubtitles });
+      setActiveSubtitleIndex(sortedActiveIndex);
+      setSelectedSubtitleIndices((currentIndices) =>
+        currentIndices
+          .map((index) => newIndexOf[index])
+          .filter((index) => index !== undefined)
+          .sort((left, right) => left - right),
+      );
+    }
+
     setError("");
     setStatusMessage("");
     setIsSavingSrt(true);
@@ -1016,7 +1032,7 @@ export default function App() {
     try {
       const result = await postJson("/api/srt/save", {
         path: srt.stored_path,
-        subtitles: srt.subtitles.map((subtitle, idx) => ({
+        subtitles: sortedSubtitles.map((subtitle, idx) => ({
           index: idx + 1,
           start_time: subtitle.start_time,
           end_time: subtitle.end_time,
@@ -1028,7 +1044,7 @@ export default function App() {
         })),
         video_id: video?.video_id ?? null,
         video_path: video?.stored_path ?? null,
-        last_worked_subtitle_index: activeSubtitleIndex === null ? null : activeSubtitleIndex + 1,
+        last_worked_subtitle_index: sortedActiveIndex === null ? null : sortedActiveIndex + 1,
       });
       const savedAt = new Date().toLocaleTimeString("ja-JP", {
         hour: "2-digit",
@@ -1046,7 +1062,10 @@ export default function App() {
         };
         await refreshSavedProjects();
       }
-      setStatusMessage(`${result.path} と代表フレーム情報を ${result.count} 件の字幕で保存しました。（保存時刻: ${savedAt}）`);
+      setStatusMessage(
+        `${result.path} と代表フレーム情報を ${result.count} 件の字幕で保存しました。` +
+          `${wasReordered ? "字幕を時系列順に並べ替えました。" : ""}（保存時刻: ${savedAt}）`,
+      );
     } catch (saveError) {
       setError(saveError.message);
     } finally {
