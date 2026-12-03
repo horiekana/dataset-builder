@@ -97,6 +97,11 @@ def main() -> int:
     parser.add_argument("--frontend-port", type=int, default=5173)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--no-open", action="store_true", help="Do not open the browser automatically.")
+    parser.add_argument(
+        "--dev",
+        action="store_true",
+        help="Start the Vite dev server (auto-reloads on code changes, but also reloads after sleep).",
+    )
     args = parser.parse_args()
 
     if not (FRONTEND_DIR / "node_modules").exists():
@@ -119,6 +124,30 @@ def main() -> int:
     backend_health_url = f"http://{args.host}:{backend_port}/api/health"
     env = os.environ.copy()
     env["VITE_API_BASE_URL"] = f"http://{args.host}:{backend_port}"
+
+    if args.dev:
+        print("開発モードで起動します（コード変更が即反映されますが、スリープ後に画面がリセットされます）。", flush=True)
+        frontend_command = ["npm", "run", "dev", "--", "--host", args.host, "--port", str(frontend_port)]
+    else:
+        # 完成版（ビルド済み）で起動する。Vite の開発用サーバーと違い、スリープなどで
+        # 接続が切れてもページを自動リロードしないので、作業中の画面が消えない。
+        # バックエンドのURLはビルド時に埋め込まれるため、起動のたびにビルドし直す。
+        print("[frontend] building...", flush=True)
+        build = subprocess.run(["npm", "run", "build"], cwd=FRONTEND_DIR, env=env)
+        if build.returncode != 0:
+            print("frontend のビルドに失敗しました。`python run.py --dev` なら開発モードで起動できます。", flush=True)
+            return 1
+        frontend_command = [
+            "npm",
+            "run",
+            "preview",
+            "--",
+            "--host",
+            args.host,
+            "--port",
+            str(frontend_port),
+            "--strictPort",
+        ]
 
     processes: list[tuple[str, subprocess.Popen]] = []
     try:
@@ -146,16 +175,7 @@ def main() -> int:
                 "frontend",
                 start_process(
                     "frontend",
-                    [
-                        "npm",
-                        "run",
-                        "dev",
-                        "--",
-                        "--host",
-                        args.host,
-                        "--port",
-                        str(frontend_port),
-                    ],
+                    frontend_command,
                     FRONTEND_DIR,
                     env=env,
                 ),

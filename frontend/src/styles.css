@@ -493,9 +493,26 @@ textarea {
 
 .current-time-group {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
+}
+
+.playback-rate {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 12px;
+}
+
+.playback-rate select {
+  border: 1px solid #c9d4da;
+  border-radius: 4px;
+  padding: 4px 6px;
+  background: #fff;
+  color: #24333b;
+  font-size: 13px;
 }
 
 .current-time-group span {
@@ -639,27 +656,26 @@ textarea {
   font-weight: 700;
 }
 
-.speaker-field select {
-  width: 100%;
-  min-width: 0;
-  border: 1px solid #c9d4da;
-  border-radius: 6px;
-  padding: 6px;
-  background: #fff;
-  color: #24333b;
-  font-size: 13px;
+.speaker-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
 }
 
-.speaker-field[data-speaker="trainer"] select {
-  background: #e3f1fa;
-  border-color: #7daec7;
-  color: #194f6a;
+.speaker-options label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
-.speaker-field[data-speaker="visually_impaired"] select {
-  background: #e5f4e9;
-  border-color: #83b897;
-  color: #205a36;
+.speaker-options input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #237396;
 }
 
 .exclude-control {
@@ -694,10 +710,12 @@ textarea {
 }
 
 .subtitle-insert-divider {
-  display: grid;
-  place-items: center;
+  display: flex;
+  justify-content: center;
+  align-items: center;
   position: relative;
-  height: 18px;
+  min-height: 32px;
+  width: 100%;
   background: #ffffff;
 }
 
@@ -710,22 +728,35 @@ textarea {
   border-top: 1px solid #dfe8ec;
 }
 
-.subtitle-insert-divider button {
+.subtitle-insert-buttons {
   position: relative;
   z-index: 1;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
+  display: flex;
+  gap: 6px;
+  background: #fff;
+  padding: 0 5px;
+}
+
+.subtitle-insert-divider button {
   border: 1px solid #9bb2bd;
-  border-radius: 999px;
+  border-radius: 4px;
   background: #ffffff;
   color: #2f4652;
   cursor: pointer;
-  font-size: 16px;
-  font-weight: 800;
-  line-height: 1;
-  padding: 0;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 4px 8px;
+}
+
+.subtitle-insert-divider .insert-trainer {
+  background: #e3f1fa;
+  color: #194f6a;
+}
+
+.subtitle-insert-divider .insert-visually-impaired {
+  background: #e5f4e9;
+  color: #205a36;
 }
 
 .subtitle-insert-divider button:hover,

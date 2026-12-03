@@ -2,6 +2,8 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { DEFAULT_EXPORT_FORMATS, EXPORT_FORMAT_OPTIONS } from "./exporters";
 import { createSpeakerOverlapSelector } from "./subtitleOverlaps.mjs";
 import { mergeSubtitles } from "./mergeSubtitles.mjs";
+import { getInsertSubtitleTimes } from "./insertSubtitleTimes.mjs";
+import { parseSeconds, secondsInputIsValid } from "./secondsInput.mjs";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
@@ -17,17 +19,6 @@ function formatTime(seconds) {
 
 function formatSeconds(seconds) {
   return Number(seconds || 0).toFixed(3);
-}
-
-function parseSeconds(value) {
-  const parsed = Number.parseFloat(value);
-  if (!Number.isFinite(parsed)) return 0;
-  return Math.max(0, parsed);
-}
-
-function secondsInputIsValid(value) {
-  const parsed = Number.parseFloat(value);
-  return Number.isFinite(parsed) && parsed >= 0;
 }
 
 function keepRepresentativeFrameInRange(subtitle) {
@@ -90,28 +81,21 @@ function createSubtitle(startTime = 0, endTime = startTime + 2) {
   };
 }
 
-function getInsertSubtitleTimes(subtitles, insertIndex) {
-  const previousSubtitle = subtitles[insertIndex - 1] || null;
-  const nextSubtitle = subtitles[insertIndex] || null;
-
-  if (!previousSubtitle && nextSubtitle) {
-    const startTime = Math.max(0, nextSubtitle.start_time - 2);
-    const endTime = nextSubtitle.start_time > startTime ? nextSubtitle.start_time : startTime + 2;
-    return { startTime, endTime };
-  }
-
-  const startTime = previousSubtitle ? previousSubtitle.end_time : 0;
-  let endTime = startTime + 2;
-
-  if (nextSubtitle && nextSubtitle.start_time > startTime) {
-    endTime = Math.min(endTime, nextSubtitle.start_time);
-  }
-
-  if (endTime <= startTime) {
-    endTime = startTime + 2;
-  }
-
-  return { startTime, endTime };
+function SubtitleInsertButtons({ onInsert, disabled }) {
+  return (
+    <div className="subtitle-insert-divider">
+      <div className="subtitle-insert-buttons">
+        <button type="button" className="insert-trainer" disabled={disabled}
+          aria-label="歩行訓練士の字幕を追加" onClick={() => onInsert("trainer")}>
+          + 訓練士
+        </button>
+        <button type="button" className="insert-visually-impaired" disabled={disabled}
+          aria-label="視覚障害者の字幕を追加" onClick={() => onInsert("visually_impaired")}>
+          + 視覚障害者
+        </button>
+      </div>
+    </div>
+  );
 }
 
 async function uploadFile(endpoint, file) {
@@ -194,7 +178,8 @@ const SubtitleRow = React.memo(function SubtitleRow({ subtitle, idx, active, sel
                         inputMode="decimal"
                         min="0"
                         onBlur={() => actions.current.normalizeSubtitleTime(idx, "start_time")}
-                        onChange={(event) => actions.current.updateSubtitleTime(idx, "start_time", event.target.value)}
+                        onChange={(event) => actions.current.updateSubtitleTime(idx, "start_time", event.target.value, event.nativeEvent.isComposing)}
+                        onCompositionEnd={(event) => actions.current.updateSubtitleTime(idx, "start_time", event.currentTarget.value)}
                         step="0.001"
                         type="text"
                         value={subtitle.start_time_input ?? formatSeconds(subtitle.start_time)}
@@ -207,7 +192,8 @@ const SubtitleRow = React.memo(function SubtitleRow({ subtitle, idx, active, sel
                         inputMode="decimal"
                         min="0"
                         onBlur={() => actions.current.normalizeSubtitleTime(idx, "end_time")}
-                        onChange={(event) => actions.current.updateSubtitleTime(idx, "end_time", event.target.value)}
+                        onChange={(event) => actions.current.updateSubtitleTime(idx, "end_time", event.target.value, event.nativeEvent.isComposing)}
+                        onCompositionEnd={(event) => actions.current.updateSubtitleTime(idx, "end_time", event.currentTarget.value)}
                         step="0.001"
                         type="text"
                         value={subtitle.end_time_input ?? formatSeconds(subtitle.end_time)}
@@ -239,18 +225,27 @@ const SubtitleRow = React.memo(function SubtitleRow({ subtitle, idx, active, sel
                         <em>未設定</em>
                       )}
                     </div>
-                    <label className="speaker-field" data-speaker={subtitle.speaker ?? "unknown"}>
+                    <div className="speaker-field" role="group" aria-label={`No. ${idx + 1} の話者`}>
                       <span>話者</span>
-                      <select
-                        aria-label={`No. ${idx + 1} の話者`}
-                        value={subtitle.speaker ?? ""}
-                        onChange={(event) => actions.current.updateSubtitleSpeaker(idx, event.target.value)}
-                      >
-                        <option value="">未選択</option>
-                        <option value="trainer">歩行訓練士</option>
-                        <option value="visually_impaired">視覚障害者</option>
-                      </select>
-                    </label>
+                      <div className="speaker-options">
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={subtitle.speaker === "trainer"}
+                            onChange={(event) => actions.current.updateSubtitleSpeaker(idx, event.target.checked ? "trainer" : "")}
+                          />
+                          <span>歩行訓練士</span>
+                        </label>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={subtitle.speaker === "visually_impaired"}
+                            onChange={(event) => actions.current.updateSubtitleSpeaker(idx, event.target.checked ? "visually_impaired" : "")}
+                          />
+                          <span>視覚障害者</span>
+                        </label>
+                      </div>
+                    </div>
                     <div className="exclude-control">
                       <label>
                         <input
@@ -314,17 +309,7 @@ const SubtitleRow = React.memo(function SubtitleRow({ subtitle, idx, active, sel
                   </div>
                 </article>
                 {(showDivider) && (
-                  <div className="subtitle-insert-divider">
-                    <button
-                      aria-label={`No. ${idx + 1} の直後に字幕を追加`}
-                      title={`No. ${idx + 1} の直後に字幕を追加`}
-                      disabled={busy}
-                      onClick={() => actions.current.addSubtitleAtPosition(idx + 1)}
-                      type="button"
-                    >
-                      +
-                    </button>
-                  </div>
+                  <SubtitleInsertButtons disabled={busy} onInsert={(speaker) => actions.current.addSubtitleAtPosition(idx + 1, speaker)} />
                 )}
                 </React.Fragment>
   );
@@ -337,6 +322,7 @@ export default function App() {
   const stopAtTimeRef = useRef(null);
   const lastPersistedProgressRef = useRef({ projectId: null, index: null });
   const [video, setVideo] = useState(null);
+  const [playbackRate, setPlaybackRate] = useState(1);
   const [srt, setSrt] = useState(null);
   const [transcriptionCandidates, setTranscriptionCandidates] = useState(null);
   const [selectedCandidates, setSelectedCandidates] = useState([]);
@@ -784,7 +770,7 @@ export default function App() {
     });
   }
 
-  function updateSubtitleTime(idx, field, value) {
+  function updateSubtitleTime(idx, field, value, isComposing = false) {
     const seconds = parseSeconds(value);
     const inputField = `${field}_input`;
 
@@ -793,7 +779,7 @@ export default function App() {
 
       const subtitles = currentSrt.subtitles.map((subtitle, subtitleIndex) => {
         if (subtitleIndex !== idx) return subtitle;
-        if (!secondsInputIsValid(value)) {
+        if (isComposing || seconds === null) {
           return { ...subtitle, [inputField]: value };
         }
         return keepRepresentativeFrameInRange({ ...subtitle, [field]: seconds, [inputField]: value });
@@ -812,6 +798,7 @@ export default function App() {
         if (subtitleIndex !== idx) return subtitle;
         const rawValue = subtitle[inputField] ?? String(subtitle[field]);
         const seconds = parseSeconds(rawValue);
+        if (seconds === null) return subtitle;
         return keepRepresentativeFrameInRange({ ...subtitle, [field]: seconds, [inputField]: formatSeconds(seconds) });
       });
 
@@ -936,7 +923,7 @@ export default function App() {
     setStatusMessage(`選択した ${selectedIndices.length} 件を結合しました。間の別話者の字幕は残ります。Command + S で保存できます。`);
   }
 
-  function addSubtitleAtPosition(insertIndex) {
+  function addSubtitleAtPosition(insertIndex, speaker) {
     if (!srt) {
       setError("先にSRTファイルを選択してください。");
       return;
@@ -945,6 +932,7 @@ export default function App() {
     const boundedInsertIndex = Math.min(Math.max(insertIndex, 0), srt.subtitles.length);
     rememberWorkPosition(boundedInsertIndex);
     setSelectedSubtitleIndices([]);
+    if (speakerFilter !== "all" && speakerFilter !== speaker) setSpeakerFilter("all");
 
     setSrt((currentSrt) => {
       if (!currentSrt) return currentSrt;
@@ -952,7 +940,7 @@ export default function App() {
       const subtitles = [...currentSrt.subtitles];
       const { startTime, endTime } = getInsertSubtitleTimes(subtitles, boundedInsertIndex);
       const nextSubtitle = createSubtitle(startTime, endTime);
-      if (speakerFilter !== "all") nextSubtitle.speaker = speakerFilter;
+      nextSubtitle.speaker = speaker;
       subtitles.splice(boundedInsertIndex, 0, nextSubtitle);
 
       setError("");
@@ -1042,6 +1030,12 @@ export default function App() {
         video_path: video?.stored_path ?? null,
         last_worked_subtitle_index: activeSubtitleIndex === null ? null : activeSubtitleIndex + 1,
       });
+      const savedAt = new Date().toLocaleTimeString("ja-JP", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      });
       if (result.project_id) {
         setSelectedProjectId(result.project_id);
         setCurrentProjectId(result.project_id);
@@ -1052,7 +1046,7 @@ export default function App() {
         };
         await refreshSavedProjects();
       }
-      setStatusMessage(`${result.path} と代表フレーム情報を ${result.count} 件の字幕で保存しました。`);
+      setStatusMessage(`${result.path} と代表フレーム情報を ${result.count} 件の字幕で保存しました。（保存時刻: ${savedAt}）`);
     } catch (saveError) {
       setError(saveError.message);
     } finally {
@@ -1358,8 +1352,12 @@ export default function App() {
                 ref={videoRef}
                 className="video-player"
                 controls
-                onLoadedMetadata={(event) => setCurrentVideoTime(event.currentTarget.currentTime)}
+                onLoadedMetadata={(event) => {
+                  event.currentTarget.playbackRate = playbackRate;
+                  setCurrentVideoTime(event.currentTarget.currentTime);
+                }}
                 onPause={clearSubtitleStop}
+                onRateChange={(event) => setPlaybackRate(event.currentTarget.playbackRate)}
                 onTimeUpdate={handleVideoTimeUpdate}
                 preload="metadata"
                 src={videoUrl}
@@ -1374,6 +1372,24 @@ export default function App() {
                   >
                     {formatSeconds(currentVideoTime)}
                   </button>
+                  <label className="playback-rate">
+                    <span>再生速度</span>
+                    <select
+                      value={playbackRate}
+                      onChange={(event) => {
+                        const rate = Number(event.target.value);
+                        setPlaybackRate(rate);
+                        if (videoRef.current) videoRef.current.playbackRate = rate;
+                      }}
+                    >
+                      <option value={0.5}>0.5倍</option>
+                      <option value={0.75}>0.75倍</option>
+                      <option value={1}>1倍</option>
+                      <option value={1.25}>1.25倍</option>
+                      <option value={1.5}>1.5倍</option>
+                      <option value={2}>2倍</option>
+                    </select>
+                  </label>
                 </div>
                 {speakerOverlaps.length > 0 && (
                   <section className="overlap-warning" aria-label="同じ話者の字幕の重なり">
@@ -1482,28 +1498,16 @@ export default function App() {
               {speakerFilter !== "all" && !srt.subtitles.some((subtitle) => subtitle.speaker === speakerFilter) && (
                 <div className="empty-state">
                   <span>該当する字幕はありません。</span>
-                  <button
-                    aria-label="この話者の字幕を末尾に追加"
-                    className="subtitle-add-empty-button"
+                  <SubtitleInsertButtons
                     disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
-                    onClick={() => addSubtitleAtPosition(srt.subtitles.length)}
-                    type="button"
-                  >
-                    +
-                  </button>
+                    onInsert={(speaker) => addSubtitleAtPosition(srt.subtitles.length, speaker)}
+                  />
                 </div>
               )}
-              {(speakerFilter === "all" || srt.subtitles.some((subtitle) => subtitle.speaker === speakerFilter)) && <div className="subtitle-insert-divider">
-                <button
-                  aria-label="表示中の最初の字幕の直前に追加"
-                  title="表示中の最初の字幕の直前に追加"
-                  disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
-                  onClick={() => addSubtitleAtPosition(speakerFilter === "all" ? 0 : srt.subtitles.findIndex((subtitle) => subtitle.speaker === speakerFilter))}
-                  type="button"
-                >
-                  +
-                </button>
-              </div>}
+              {(speakerFilter === "all" || srt.subtitles.some((subtitle) => subtitle.speaker === speakerFilter)) && <SubtitleInsertButtons
+                disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
+                onInsert={(speaker) => addSubtitleAtPosition(speakerFilter === "all" ? 0 : srt.subtitles.findIndex((subtitle) => subtitle.speaker === speakerFilter), speaker)}
+              />}
               {srt.subtitles.map((subtitle, idx) => speakerFilter !== "all" && subtitle.speaker !== speakerFilter ? null : (
                 <SubtitleRow
                   key={idx}
@@ -1517,27 +1521,17 @@ export default function App() {
                   actions={subtitleActionsRef}
                 />
               ))}
-              {speakerFilter === "all" && <div className="subtitle-insert-divider">
-                <button
-                  aria-label="この位置に字幕を追加"
-                  disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
-                  onClick={() => addSubtitleAtPosition(srt.subtitles.length)}
-                  type="button"
-                >
-                  +
-                </button>
-              </div>}
+              {speakerFilter === "all" && <SubtitleInsertButtons
+                disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
+                onInsert={(speaker) => addSubtitleAtPosition(srt.subtitles.length, speaker)}
+              />}
             </div>
           ) : srt ? (
             <div className="empty-state">
-              <button
-                className="subtitle-add-empty-button"
+              <SubtitleInsertButtons
                 disabled={isTranscribing || isSavingSrt || isExportingMaster || isExportingClips}
-                onClick={() => addSubtitleAtPosition(0)}
-                type="button"
-              >
-                +
-              </button>
+                onInsert={(speaker) => addSubtitleAtPosition(0, speaker)}
+              />
             </div>
           ) : (
             <div className="empty-state">SRTファイルを選択してください。</div>
