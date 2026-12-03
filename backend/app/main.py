@@ -862,6 +862,49 @@ def load_asr_corrections() -> list[tuple[str, str]]:
     return corrections
 
 
+def _normalize_for_duplicate(text: str) -> str:
+    return re.sub(r"[\s、。，．,.!?！？「」『』…ー〜~]", "", text)
+
+
+def remove_duplicate_segments(subtitles: list[SubtitleItem], min_overlap_ratio: float = 0.3) -> int:
+    """文字起こしで同じ音声が二重に書き起こされた字幕を1つにまとめる。
+
+    次の字幕が直前の字幕と時間が重なっていて（短い方の長さの min_overlap_ratio 以上）、
+    文が同じか、一方がもう一方に含まれるときだけ、長い方の文を残して時間をつなぐ。
+    時間が重ならない繰り返し（別の人が同じ言葉を言った、言い直した等）は残す。
+    """
+    backchannels = {"はい", "うん", "そう", "そうそう", "ええ", "はいはい", "うんうん"}
+    kept: list[SubtitleItem] = []
+    removed = 0
+    for subtitle in subtitles:
+        if kept:
+            previous = kept[-1]
+            current_text = _normalize_for_duplicate(subtitle.text)
+            previous_text = _normalize_for_duplicate(previous.text)
+            overlap = min(previous.end_time, subtitle.end_time) - max(previous.start_time, subtitle.start_time)
+            shorter = max(1e-3, min(previous.end_time - previous.start_time, subtitle.end_time - subtitle.start_time))
+            same = (
+                bool(current_text)
+                and current_text not in backchannels
+                and (
+                    current_text == previous_text
+                    or (len(current_text) >= 3 and current_text in previous_text)
+                    or (len(previous_text) >= 3 and previous_text in current_text)
+                )
+            )
+            if same and overlap >= min_overlap_ratio * shorter:
+                if len(current_text) > len(previous_text):
+                    previous.text = subtitle.text
+                previous.end_time = max(previous.end_time, subtitle.end_time)
+                removed += 1
+                continue
+        kept.append(subtitle)
+    for index, subtitle in enumerate(kept, start=1):
+        subtitle.index = index
+    subtitles[:] = kept
+    return removed
+
+
 def apply_asr_corrections(subtitles: list[SubtitleItem], corrections: list[tuple[str, str]]) -> int:
     replaced = 0
     for subtitle in subtitles:
@@ -882,7 +925,7 @@ WHISPER_MODELS: dict[str, tuple[str, dict]] = {
     "small": ("small", {}),
     "kotoba-whisper-v2.0": (
         "kotoba-tech/kotoba-whisper-v2.0-faster",
-        {"chunk_length": 15, "condition_on_previous_text": False},
+        {"chunk_length": 15, "condition_on_previous_text": False, "batched": True},
     ),
 }
 
@@ -901,15 +944,35 @@ def transcribe_audio(audio_path: Path, model_size: str, language: str) -> list[S
 
     try:
         model = WhisperModel(model_name, device="cpu", compute_type="int8")
+        options = dict(extra_options)
+        use_batched = options.pop("batched", False)
 
         def run(word_timestamps: bool) -> list:
+            if use_batched:
+                # 音声を無音（VAD）の区切りで分けて、区切りごとに独立に書き起こす。
+                # 通常の方式は区間の境目で少し前に戻って読み直すため、同じ発話が二重に出ることがある。
+                try:
+                    from faster_whisper import BatchedInferencePipeline
+
+                    batched = BatchedInferencePipeline(model=model)
+                    segments, _info = batched.transcribe(
+                        str(audio_path),
+                        language=language or None,
+                        beam_size=5,
+                        batch_size=8,
+                        word_timestamps=word_timestamps,
+                        chunk_length=options.get("chunk_length", 15),
+                    )
+                    return list(segments)
+                except (ImportError, TypeError):
+                    pass  # 古い faster-whisper では通常の方式に戻す
             segments, _info = model.transcribe(
                 str(audio_path),
                 language=language or None,
                 vad_filter=True,
                 beam_size=5,
                 word_timestamps=word_timestamps,
-                **extra_options,
+                **options,
             )
             return list(segments)  # 実際の文字起こしはここで行われる
 
@@ -1422,6 +1485,7 @@ def transcribe_video(request: TranscribeRequest) -> SrtUploadResponse:
 
     audio_path = extract_audio_for_transcription(video_path, request.video_id)
     subtitles = transcribe_audio(audio_path, request.model_size, request.language)
+    duplicate_count = remove_duplicate_segments(subtitles)
     corrections = load_asr_corrections()
     replaced_count = apply_asr_corrections(subtitles, corrections)
     if not subtitles:
@@ -1440,6 +1504,7 @@ def transcribe_video(request: TranscribeRequest) -> SrtUploadResponse:
             "language": request.language,
             "corrections": [{"wrong": wrong, "right": right} for wrong, right in corrections],
             "replaced_count": replaced_count,
+            "removed_duplicate_count": duplicate_count,
             "created_at": datetime.now(timezone.utc).isoformat(),
         },
     )

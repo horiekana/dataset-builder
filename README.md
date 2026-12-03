@@ -63,7 +63,9 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-`faster-whisper` は初回の文字起こし時にモデルをダウンロードします。文字起こしでは `base`、`small`、`kotoba-whisper v2.0` を選択できます。まずは軽い `base`、精度を上げたい場合は `small` を使います。`kotoba-whisper v2.0`（[kotoba-tech/kotoba-whisper-v2.0-faster](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-faster)）は large-v3 を日本語向けに蒸留したモデルで、日本語の精度が高い代わりに時間がかかります。初回は約1.5GBをダウンロードします。配布元の推奨に合わせて `chunk_length=15`、`condition_on_previous_text=False` で実行します。
+`faster-whisper` は初回の文字起こし時にモデルをダウンロードします。文字起こしでは `base`、`small`、`kotoba-whisper v2.0` を選択できます。まずは軽い `base`、精度を上げたい場合は `small` を使います。`kotoba-whisper v2.0`（[kotoba-tech/kotoba-whisper-v2.0-faster](https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-faster)）は large-v3 を日本語向けに蒸留したモデルで、日本語の精度が高い代わりに時間がかかります。初回は約1.5GBをダウンロードします。配布元の推奨に合わせて `chunk_length=15`、`condition_on_previous_text=False` で実行します。また、音声を無音の区切りで分けてから区切りごとに書き起こす方式（faster-whisper の `BatchedInferencePipeline`）を使い、区間の境目で同じ発話が二重に書き起こされるのを防ぎます（古い faster-whisper では通常の方式に戻ります）。
+
+どのモデルでも、文字起こしの直後に、時間が重なっていて同じ文（または一方が他方に含まれる文）の字幕を1つにまとめます。時間が重ならない繰り返し（別の人が同じ言葉を言った場合など）や「はい」「うん」などの返事はまとめません。まとめた件数は `.transcription.json` の `removed_duplicate_count` に記録されます。
 
 ### 誤認識の自動置き換え
 
