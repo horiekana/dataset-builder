@@ -5,6 +5,7 @@ import { mergeSubtitles } from "./mergeSubtitles.mjs";
 import { getInsertSubtitleTimes } from "./insertSubtitleTimes.mjs";
 import { parseSeconds, secondsInputIsValid } from "./secondsInput.mjs";
 import { sortSubtitlesByTime } from "./sortSubtitles.mjs";
+import { EMPTY_HISTORY, endHistoryGroup, recordHistory, redoHistory, undoHistory } from "./undoHistory.mjs";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
@@ -65,6 +66,15 @@ const LEGACY_EXCLUDE_REASONS = {
 function normalizeExcludeReason(reason) {
   const value = (reason || "").trim();
   return LEGACY_EXCLUDE_REASONS[value] ?? value;
+}
+
+const TEXT_INPUT_TYPES = new Set(["text", "search", "url", "email", "tel", "password", "number"]);
+
+function isTextEditingElement(element) {
+  if (!element) return false;
+  if (element.isContentEditable) return true;
+  if (element.tagName === "TEXTAREA") return true;
+  return element.tagName === "INPUT" && TEXT_INPUT_TYPES.has((element.type || "text").toLowerCase());
 }
 
 function createSubtitle(startTime = 0, endTime = startTime + 2) {
@@ -285,6 +295,7 @@ const SubtitleRow = React.memo(function SubtitleRow({ subtitle, idx, active, sel
                     <textarea
                       aria-label={`${formatTime(subtitle.start_time)} の字幕`}
                       className="subtitle-editor"
+                      onBlur={() => actions.current.endCurrentHistoryGroup()}
                       onChange={(event) => actions.current.updateSubtitleText(idx, event.target.value)}
                       rows={Math.max(2, subtitle.text.split("\n").length)}
                       value={subtitle.text}
@@ -320,6 +331,7 @@ export default function App() {
   const subtitleActionsRef = useRef(null);
   const videoRef = useRef(null);
   const copyToastTimerRef = useRef(null);
+  const historyRef = useRef(EMPTY_HISTORY);
   const stopAtTimeRef = useRef(null);
   const lastPersistedProgressRef = useRef({ projectId: null, index: null });
   const [video, setVideo] = useState(null);
@@ -441,6 +453,7 @@ export default function App() {
       setDatasetDirInput(result.dataset_dir);
       setVideo(null);
       setSrt(null);
+      historyRef.current = EMPTY_HISTORY;
       setTranscriptionCandidates(null);
       setSelectedCandidates([]);
       setActiveSubtitleIndex(null);
@@ -493,6 +506,7 @@ export default function App() {
       const result = await getJson(`/api/projects/${encodeURIComponent(selectedProjectId)}`);
       setVideo(result.video);
       setSrt(normalizeLoadedSubtitles(result.srt));
+      historyRef.current = EMPTY_HISTORY;
       setShowFileInputs(false);
       setTranscriptionCandidates(null);
       setSelectedCandidates([]);
@@ -565,6 +579,7 @@ export default function App() {
     try {
       const result = await uploadFile("/api/srt", file);
       setSrt(normalizeLoadedSubtitles(result));
+      historyRef.current = EMPTY_HISTORY;
       setTranscriptionCandidates(null);
       setSelectedCandidates([]);
       setActiveSubtitleIndex(null);
@@ -601,6 +616,7 @@ export default function App() {
         return;
       }
       setSrt(normalizeLoadedSubtitles(result));
+      historyRef.current = EMPTY_HISTORY;
       setActiveSubtitleIndex(null);
       setSelectedSubtitleIndices([]);
       setCurrentProjectId(null);
@@ -640,6 +656,7 @@ export default function App() {
         })),
       });
       setSrt((current) => ({ ...current, filename: result.path.split("/").pop(), stored_path: result.path, subtitles: merged }));
+      historyRef.current = EMPTY_HISTORY;
       setCurrentProjectId(result.project_id);
       setShowFileInputs(false);
       setSelectedProjectId(result.project_id || "");
@@ -721,11 +738,60 @@ export default function App() {
     }
   }
 
+  // 字幕一覧を変える操作の直前に呼び、変更前の字幕一覧を履歴に積む。
+  // groupKey を渡すと、同じ欄への連続入力を1つの操作として扱う。
+  function pushHistory(groupKey = null) {
+    if (!srt) return;
+    historyRef.current = recordHistory(historyRef.current, srt.subtitles, groupKey);
+  }
+
+  function endCurrentHistoryGroup() {
+    historyRef.current = endHistoryGroup(historyRef.current);
+  }
+
+  function showToast(message) {
+    setCopyMessage(message);
+    if (copyToastTimerRef.current) {
+      window.clearTimeout(copyToastTimerRef.current);
+    }
+    copyToastTimerRef.current = window.setTimeout(() => {
+      setCopyMessage("");
+    }, 1800);
+  }
+
+  function applyHistoryStep(step, doneMessage, emptyMessage) {
+    if (!srt) return;
+    if (!step) {
+      showToast(emptyMessage);
+      return;
+    }
+    historyRef.current = step.history;
+    stopAtTimeRef.current = null;
+    setSrt({ ...srt, subtitles: step.value });
+    setSelectedSubtitleIndices([]);
+    setActiveSubtitleIndex((currentIndex) =>
+      currentIndex === null || !step.value.length ? null : Math.min(currentIndex, step.value.length - 1),
+    );
+    setError("");
+    showToast(doneMessage);
+  }
+
+  function undoLastChange() {
+    if (!srt) return;
+    applyHistoryStep(undoHistory(historyRef.current, srt.subtitles), "1つ前の操作を取り消しました。", "取り消せる操作はありません。");
+  }
+
+  function redoLastChange() {
+    if (!srt) return;
+    applyHistoryStep(redoHistory(historyRef.current, srt.subtitles), "取り消した操作をやり直しました。", "やり直せる操作はありません。");
+  }
+
   function clearSubtitleStop() {
     stopAtTimeRef.current = null;
   }
 
   function updateSubtitleText(idx, text) {
+    pushHistory(`text:${idx}`);
     setSrt((currentSrt) => {
       if (!currentSrt) return currentSrt;
 
@@ -740,6 +806,7 @@ export default function App() {
 
   function updateSubtitleExclusion(idx, changes) {
     rememberWorkPosition(idx);
+    pushHistory();
     setSrt((currentSrt) => {
       if (!currentSrt) return currentSrt;
 
@@ -760,6 +827,7 @@ export default function App() {
     if (speakerFilter !== "all" && speaker !== speakerFilter) {
       setSelectedSubtitleIndices((indices) => indices.filter((index) => index !== idx));
     }
+    pushHistory();
     setSrt((currentSrt) => {
       if (!currentSrt) return currentSrt;
       return {
@@ -775,6 +843,7 @@ export default function App() {
     const seconds = parseSeconds(value);
     const inputField = `${field}_input`;
 
+    pushHistory(`time:${idx}:${field}`);
     setSrt((currentSrt) => {
       if (!currentSrt) return currentSrt;
 
@@ -791,6 +860,16 @@ export default function App() {
   }
 
   function normalizeSubtitleTime(idx, field) {
+    // 欄を離れたときの整形。値が変わるときだけ、入力中の操作と同じ1つの操作として記録する。
+    const target = srt?.subtitles?.[idx];
+    if (target) {
+      const rawInput = target[`${field}_input`] ?? String(target[field]);
+      const parsed = parseSeconds(rawInput);
+      if (parsed !== null && (parsed !== target[field] || formatSeconds(parsed) !== rawInput)) {
+        pushHistory(`time:${idx}:${field}`);
+      }
+    }
+    endCurrentHistoryGroup();
     setSrt((currentSrt) => {
       if (!currentSrt) return currentSrt;
 
@@ -814,6 +893,11 @@ export default function App() {
     }
 
     rememberWorkPosition(idx);
+
+    const targetSubtitle = srt?.subtitles?.[idx];
+    if (targetSubtitle && currentVideoTime >= targetSubtitle.start_time && currentVideoTime <= targetSubtitle.end_time) {
+      pushHistory();
+    }
 
     setSrt((currentSrt) => {
       if (!currentSrt) return currentSrt;
@@ -851,6 +935,10 @@ export default function App() {
 
   function clearRepresentativeFrame(idx) {
     rememberWorkPosition(idx);
+    const targetSubtitle = srt?.subtitles?.[idx];
+    if (targetSubtitle && targetSubtitle.representative_time !== null && targetSubtitle.representative_time !== undefined) {
+      pushHistory();
+    }
     setSrt((currentSrt) => {
       if (!currentSrt) return currentSrt;
 
@@ -864,6 +952,12 @@ export default function App() {
   }
 
   function autoSetMissingRepresentativeFrames() {
+    const hasMissingFrame = srt?.subtitles?.some(
+      (subtitle) =>
+        (subtitle.representative_time === null || subtitle.representative_time === undefined) &&
+        subtitle.end_time > subtitle.start_time,
+    );
+    if (hasMissingFrame) pushHistory();
     setSrt((currentSrt) => {
       if (!currentSrt?.subtitles?.length) {
         setError("字幕がありません。");
@@ -917,6 +1011,7 @@ export default function App() {
       setError(mergeError.message);
       return;
     }
+    pushHistory();
     setSrt((currentSrt) => currentSrt ? { ...currentSrt, subtitles: result.subtitles } : currentSrt);
     setSelectedSubtitleIndices([]);
     rememberWorkPosition(result.firstIndex);
@@ -935,6 +1030,7 @@ export default function App() {
     setSelectedSubtitleIndices([]);
     if (speakerFilter !== "all" && speakerFilter !== speaker) setSpeakerFilter("all");
 
+    pushHistory();
     setSrt((currentSrt) => {
       if (!currentSrt) return currentSrt;
 
@@ -950,6 +1046,7 @@ export default function App() {
   }
 
   function deleteSubtitle(idx) {
+    pushHistory();
     setSelectedSubtitleIndices([]);
     setSrt((currentSrt) => {
       if (!currentSrt) return currentSrt;
@@ -1077,6 +1174,21 @@ export default function App() {
     function handleKeyDown(event) {
       const hasCommandModifier = event.metaKey || event.ctrlKey;
 
+      // Command + Z で字幕一覧の操作を取り消し、Command + Shift + Z でやり直す。
+      // 文字の入力欄にカーソルがあるときは、ブラウザ標準の「入力の取り消し」に任せる。
+      if (hasCommandModifier && event.key.toLowerCase() === "z") {
+        if (isTextEditingElement(event.target)) return;
+        event.preventDefault();
+        if (!isSavingSrt && !isExportingMaster && !isExportingClips && !isTranscribing) {
+          if (event.shiftKey) {
+            redoLastChange();
+          } else {
+            undoLastChange();
+          }
+        }
+        return;
+      }
+
       if (hasCommandModifier && event.shiftKey && event.key.toLowerCase() === "m") {
         event.preventDefault();
         if (!isSavingSrt && !isExportingMaster && !isExportingClips && !isTranscribing) {
@@ -1193,6 +1305,7 @@ export default function App() {
       deleteSubtitle,
       updateSubtitleText,
       addSubtitleAtPosition,
+      endCurrentHistoryGroup,
     };
   });
 
