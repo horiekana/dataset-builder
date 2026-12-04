@@ -790,6 +790,15 @@ export default function App() {
     stopAtTimeRef.current = null;
   }
 
+  function seekVideoBy(seconds) {
+    const player = videoRef.current;
+    if (!player || !Number.isFinite(player.duration)) return;
+    const nextTime = Math.max(0, Math.min(player.duration, player.currentTime + seconds));
+    stopAtTimeRef.current = null;
+    player.currentTime = nextTime;
+    setCurrentVideoTime(nextTime);
+  }
+
   function updateSubtitleText(idx, text) {
     pushHistory(`text:${idx}`);
     setSrt((currentSrt) => {
@@ -1025,6 +1034,16 @@ export default function App() {
       return;
     }
 
+    if (!videoRef.current || videoRef.current.readyState < 1) {
+      setError("字幕を追加する前に動画を読み込んでください。");
+      return;
+    }
+    const times = getInsertSubtitleTimes(videoRef.current.currentTime);
+    if (!times) {
+      setError("字幕を追加するには、動画を0秒より先に進めてください。");
+      return;
+    }
+
     const boundedInsertIndex = Math.min(Math.max(insertIndex, 0), srt.subtitles.length);
     rememberWorkPosition(boundedInsertIndex);
     setSelectedSubtitleIndices([]);
@@ -1035,7 +1054,7 @@ export default function App() {
       if (!currentSrt) return currentSrt;
 
       const subtitles = [...currentSrt.subtitles];
-      const { startTime, endTime } = getInsertSubtitleTimes(subtitles, boundedInsertIndex);
+      const { startTime, endTime } = times;
       const nextSubtitle = createSubtitle(startTime, endTime);
       nextSubtitle.speaker = speaker;
       subtitles.splice(boundedInsertIndex, 0, nextSubtitle);
@@ -1496,6 +1515,10 @@ export default function App() {
               />
               <div className="video-timebar">
                 <div className="current-time-group">
+                  <div className="video-seek-buttons">
+                    <button type="button" onClick={() => seekVideoBy(-5)} title="5秒戻す" aria-label="5秒戻す">↶ 5秒</button>
+                    <button type="button" onClick={() => seekVideoBy(5)} title="5秒進む" aria-label="5秒進む">5秒 ↷</button>
+                  </div>
                   <span>現在秒数</span>
                   <button
                     className="current-time-button"

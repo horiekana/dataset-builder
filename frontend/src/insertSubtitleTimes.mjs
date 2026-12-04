@@ -1,18 +1,7 @@
-export function getInsertSubtitleTimes(subtitles, insertIndex) {
-  const previous = subtitles[insertIndex - 1];
-  const next = subtitles[insertIndex];
-
-  if (!previous && next) {
-    const startTime = Math.max(0, next.start_time - 2);
-    return { startTime, endTime: next.start_time > startTime ? next.start_time : startTime + 2 };
-  }
-
-  let startTime = previous ? previous.end_time : 0;
-  if (previous && next && next.start_time - previous.end_time <= 1) {
-    startTime = Math.max(0, previous.end_time - 2);
-    return { startTime, endTime: startTime + 2 };
-  }
-
-  const endTime = next ? Math.min(startTime + 2, next.start_time) : startTime + 2;
+export function getInsertSubtitleTimes(currentTime) {
+  if (!Number.isFinite(currentTime) || currentTime <= 0) return null;
+  const endTime = Math.round(currentTime * 1000) / 1000;
+  if (endTime <= 0) return null;
+  const startTime = Math.max(0, Math.round((endTime - 2.5) * 1000) / 1000);
   return { startTime, endTime };
 }

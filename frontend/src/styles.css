@@ -513,6 +513,32 @@ textarea {
   min-width: 0;
 }
 
+.video-seek-buttons {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.video-seek-buttons button {
+  min-height: 30px;
+  border: 1px solid #9bb2bd;
+  border-radius: 4px;
+  background: #fff;
+  color: #2f4652;
+  padding: 4px 8px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.video-seek-buttons button:hover {
+  background: #edf5f8;
+}
+
+.video-seek-buttons button:focus-visible {
+  outline: 2px solid #247e9f;
+  outline-offset: 2px;
+}
+
 .playback-rate {
   display: inline-flex;
   align-items: center;
