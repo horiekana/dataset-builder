@@ -5,9 +5,74 @@ import { mergeSubtitles } from "./mergeSubtitles.mjs";
 import { getInsertSubtitleTimes } from "./insertSubtitleTimes.mjs";
 import { parseSeconds, secondsInputIsValid } from "./secondsInput.mjs";
 import { sortSubtitlesByTime } from "./sortSubtitles.mjs";
+import { findSubtitleIndexAtTime } from "./subtitleAtTime.mjs";
 import { EMPTY_HISTORY, endHistoryGroup, recordHistory, redoHistory, undoHistory } from "./undoHistory.mjs";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+
+const ReviewRow = React.memo(function ReviewRow({ subtitle, idx, active, onSeek, onEdit }) {
+  const speaker = subtitle.speaker === "trainer" ? "歩行訓練士" : subtitle.speaker === "visually_impaired" ? "視覚障害者" : "話者未選択";
+  return (
+    <article className="review-row" data-active={active} data-speaker={subtitle.speaker || "unknown"} data-review-index={idx}>
+      <button className="review-row-main" type="button" onClick={() => onSeek(subtitle.start_time)} title="この字幕から連続再生">
+        <span className="review-meta">
+          <strong>No. {idx + 1}</strong>
+          <span>{speaker}</span>
+          {subtitle.exclude_from_training && <span>学習除外：{subtitle.exclude_reason?.trim() || "理由未設定"}</span>}
+        </span>
+        <span className="review-text">{subtitle.text || "（字幕なし）"}</span>
+        <span className="review-timing">{formatTime(subtitle.start_time)} - {formatTime(subtitle.end_time)} <strong>{formatSeconds(subtitle.end_time - subtitle.start_time)} 秒</strong></span>
+      </button>
+      <button className="review-edit" type="button" onClick={() => onEdit(idx)} aria-label={`No. ${idx + 1} を編集`}>編集</button>
+    </article>
+  );
+});
+
+function SubtitleReview({ subtitles, currentTime, follow, onSeek, onEdit, savedScroll, initialIndex }) {
+  const listRef = useRef(null);
+  const skipInitialFollowRef = useRef(Number.isInteger(initialIndex) && initialIndex >= 0 && initialIndex < subtitles.length);
+  const activeIndices = useMemo(() => subtitles.reduce((indices, subtitle, idx) => {
+    if (subtitle.start_time <= currentTime && currentTime < subtitle.end_time) indices.push(idx);
+    return indices;
+  }, []), [subtitles, currentTime]);
+  const activeKey = activeIndices.join(",");
+
+  useLayoutEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const list = listRef.current;
+      if (!list) return;
+      const row = Number.isInteger(initialIndex) ? list.querySelector(`[data-review-index="${initialIndex}"]`) : null;
+      if (row) {
+        list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientHeight / 3;
+      } else {
+        list.scrollTop = savedScroll.current;
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [savedScroll, initialIndex]);
+
+  useEffect(() => {
+    if (skipInitialFollowRef.current) {
+      skipInitialFollowRef.current = false;
+      return;
+    }
+    if (!follow || !activeKey || !listRef.current) return;
+    const list = listRef.current;
+    const row = list.querySelector(`[data-review-index="${activeKey.split(",")[0]}"]`);
+    if (!row) return;
+    const listRect = list.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    list.scrollTop += rowRect.top - listRect.top - list.clientHeight / 3;
+  }, [activeKey, follow]);
+
+  return (
+    <div className="subtitle-list review-list" ref={listRef} onScroll={(event) => { savedScroll.current = event.currentTarget.scrollTop; }}>
+      {subtitles.length ? subtitles.map((subtitle, idx) => (
+        <ReviewRow key={idx} subtitle={subtitle} idx={idx} active={activeIndices.includes(idx)} onSeek={onSeek} onEdit={onEdit} />
+      )) : <div className="empty-state">字幕がありません。</div>}
+    </div>
+  );
+}
 
 function formatTime(seconds) {
   const totalMilliseconds = Math.round(seconds * 1000);
@@ -54,6 +119,7 @@ const EXCLUDE_REASON_OPTIONS = [
   "対話・雑談",
   "映像に対象なし",
   "聞き取り不明瞭",
+  "研究者・教授への発話",
   "その他",
 ];
 
@@ -330,6 +396,7 @@ const SubtitleRow = React.memo(function SubtitleRow({ subtitle, idx, active, sel
 export default function App() {
   const subtitleActionsRef = useRef(null);
   const videoRef = useRef(null);
+  const reviewScrollRef = useRef(0);
   const copyToastTimerRef = useRef(null);
   const historyRef = useRef(EMPTY_HISTORY);
   const stopAtTimeRef = useRef(null);
@@ -342,6 +409,8 @@ export default function App() {
   const [activeSubtitleIndex, setActiveSubtitleIndex] = useState(null);
   const [selectedSubtitleIndices, setSelectedSubtitleIndices] = useState([]);
   const [speakerFilter, setSpeakerFilter] = useState("all");
+  const [workspaceMode, setWorkspaceMode] = useState("edit");
+  const [reviewFollow, setReviewFollow] = useState(true);
   const [currentVideoTime, setCurrentVideoTime] = useState(0);
   const [isUploadingVideo, setIsUploadingVideo] = useState(false);
   const [isUploadingSrt, setIsUploadingSrt] = useState(false);
@@ -697,6 +766,33 @@ export default function App() {
     setError("");
   }
 
+  const seekReviewSubtitle = React.useCallback((time) => {
+    if (!videoRef.current) return;
+    stopAtTimeRef.current = null;
+    videoRef.current.currentTime = time;
+    setCurrentVideoTime(time);
+    videoRef.current.play().catch(() => {});
+  }, []);
+
+  const editReviewSubtitle = React.useCallback((idx) => {
+    setSpeakerFilter("all");
+    setWorkspaceMode("edit");
+    setActiveSubtitleIndex(idx);
+    window.setTimeout(() => document.getElementById(`subtitle-row-${idx + 1}`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 0);
+  }, []);
+
+  // 確認画面から「編集」に戻るとき、動画の再生位置にある字幕の編集欄を表示する
+  function switchToEditMode() {
+    if (workspaceMode === "edit") return;
+    const playbackTime = videoRef.current ? videoRef.current.currentTime : currentVideoTime;
+    const idx = findSubtitleIndexAtTime(srt?.subtitles, playbackTime);
+    if (idx === null) {
+      setWorkspaceMode("edit");
+      return;
+    }
+    editReviewSubtitle(idx);
+  }
+
   function rememberWorkPosition(idx) {
     setActiveSubtitleIndex(idx);
 
@@ -823,7 +919,7 @@ export default function App() {
         if (subtitleIndex !== idx) return subtitle;
         const updated = { ...subtitle, ...changes };
         if (changes.exclude_from_training === true && !updated.exclude_reason) {
-          updated.exclude_reason = "対話・雑談";
+          updated.exclude_reason = "研究者・教授への発話";
         }
         return updated;
       });
@@ -1084,7 +1180,11 @@ export default function App() {
   }
 
   async function copyCurrentVideoTime() {
-    const value = formatSeconds(currentVideoTime);
+    if (!videoRef.current) {
+      setError("先に動画ファイルを選択してください。");
+      return;
+    }
+    const value = formatSeconds(videoRef.current.currentTime);
 
     try {
       await navigator.clipboard.writeText(value);
@@ -1475,6 +1575,7 @@ export default function App() {
         </div>
       </section>
 
+      <div className="workspace-toolbar">
       {(isUploadingVideo ||
         isUploadingSrt ||
         isLoadingProject ||
@@ -1491,7 +1592,12 @@ export default function App() {
         </div>
       )}
 
-      <section className="workspace">
+      <div className="workspace-mode" role="group" aria-label="画面切り替え">
+        <button type="button" aria-pressed={workspaceMode === "edit"} onClick={switchToEditMode}>編集</button>
+        <button type="button" aria-pressed={workspaceMode === "review"} onClick={() => { stopAtTimeRef.current = null; setWorkspaceMode("review"); }}>確認</button>
+      </div>
+      </div>
+      <section className={`workspace${workspaceMode === "review" ? " workspace-review" : ""}`}>
         <div className="video-pane">
           <div className="pane-header">
             <h2>動画</h2>
@@ -1519,14 +1625,6 @@ export default function App() {
                     <button type="button" onClick={() => seekVideoBy(-5)} title="5秒戻す" aria-label="5秒戻す">↶ 5秒</button>
                     <button type="button" onClick={() => seekVideoBy(5)} title="5秒進む" aria-label="5秒進む">5秒 ↷</button>
                   </div>
-                  <span>現在秒数</span>
-                  <button
-                    className="current-time-button"
-                    onClick={copyCurrentVideoTime}
-                    type="button"
-                  >
-                    {formatSeconds(currentVideoTime)}
-                  </button>
                   <label className="playback-rate">
                     <span>再生速度</span>
                     <select
@@ -1545,6 +1643,17 @@ export default function App() {
                       <option value={2}>2倍</option>
                     </select>
                   </label>
+                  <div className="current-time-display">
+                    <span>現在秒数</span>
+                    <button
+                      className="current-time-button"
+                      onClick={copyCurrentVideoTime}
+                      title="現在秒数をコピー"
+                      type="button"
+                    >
+                      {formatSeconds(currentVideoTime)}
+                    </button>
+                  </div>
                 </div>
                 {speakerOverlaps.length > 0 && (
                   <section className="overlap-warning" aria-label="同じ話者の字幕の重なり">
@@ -1570,6 +1679,16 @@ export default function App() {
         </div>
 
         <div className="subtitle-pane">
+          {workspaceMode === "review" ? (
+            <>
+              <div className="pane-header review-header">
+                <div><h2>字幕確認</h2><span>{srt ? `${srt.subtitles.length} 件` : "未選択"}</span></div>
+                <label><input type="checkbox" checked={reviewFollow} onChange={(event) => setReviewFollow(event.target.checked)} /> 自動追従</label>
+              </div>
+              {srt ? <SubtitleReview key={srt.stored_path} subtitles={srt.subtitles} currentTime={currentVideoTime} follow={reviewFollow} onSeek={seekReviewSubtitle} onEdit={editReviewSubtitle} savedScroll={reviewScrollRef} initialIndex={activeSubtitleIndex} /> : <div className="empty-state">SRTファイルを選択してください。</div>}
+            </>
+          ) : (
+            <>
           <div className="pane-header subtitle-pane-header">
             <div>
               <div className="subtitle-title-line">
@@ -1690,6 +1809,8 @@ export default function App() {
             </div>
           ) : (
             <div className="empty-state">SRTファイルを選択してください。</div>
+          )}
+            </>
           )}
         </div>
       </section>
